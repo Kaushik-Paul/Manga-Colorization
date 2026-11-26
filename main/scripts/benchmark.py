@@ -91,6 +91,9 @@ def main() -> None:
         "--library-sets", nargs="*", help="library set names (default: scenes with refs, scenes+people without)"
     )
     parser.add_argument("--background-pass", action="store_true", help="two-pass: library-only backgrounds")
+    parser.add_argument(
+        "--super-resolution", action="store_true", help="run Cobra's guided SR (only sharpens the raw output)"
+    )
     parser.add_argument("--quota-used-minutes", type=float, help="quota used per HF billing page, if you measured it")
     parser.add_argument("--out", type=Path, help="default output/benchmarks/<timestamp>")
     args = parser.parse_args()
@@ -132,6 +135,7 @@ def main() -> None:
                 args.library_top_k,
                 args.library_sets,
                 args.background_pass,
+                args.super_resolution,
                 api_name="/colorize_pages",
             )
         except Exception as exc:  # keep going; failures are part of the measurement
@@ -165,7 +169,7 @@ def main() -> None:
             k: getattr(args, k)
             for k in (
                 "style", "steps", "top_k", "seed", "chunk_size", "chain",
-                "color_preset", "library_top_k", "library_sets", "background_pass",
+                "color_preset", "library_top_k", "library_sets", "background_pass", "super_resolution",
             )
         },
         "pages_requested": len(pages),

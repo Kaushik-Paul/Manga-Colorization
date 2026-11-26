@@ -22,6 +22,9 @@ class ColorizeParams:
     # characters of the first pass using a character mask. About doubles GPU time per page.
     background_pass: bool = False
     background_top_k: int = 3  # library patches per quadrant in the background pass
+    # Cobra's guided super-resolution (VAE + GSRP, ~1.3 s/page). The `_detail` output keeps only
+    # the model's chroma and low-frequency shading, so callers that only use `_detail` skip it.
+    super_resolution: bool = True  # upstream behaviour; the app turns it off
     seed: int = 0
 
     def to_dict(self) -> dict:

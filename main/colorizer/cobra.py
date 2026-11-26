@@ -161,10 +161,13 @@ LIBRARY_PATCHES_PER_IMAGE = 5  # full image + 2x2 overlapping crops (process_ima
 def _library_patch_getter(library: list[Image.Image], resolution: tuple[int, int]) -> Callable[[int], Image.Image]:
     """Build only the retrieved library patches, at the page's resolution."""
     w, h = resolution
+    built: dict[int, list[Image.Image]] = {}  # per library image: its 5 patches, built once per page batch
 
     def get(j: int) -> Image.Image:
-        image = process_image(library[j // LIBRARY_PATCHES_PER_IMAGE], w, h)
-        return process_image_ref_varres(image, w, h)[j % LIBRARY_PATCHES_PER_IMAGE].convert("RGB")
+        i = j // LIBRARY_PATCHES_PER_IMAGE
+        if i not in built:
+            built[i] = process_image_ref_varres(process_image(library[i], w, h), w, h)
+        return built[i][j % LIBRARY_PATCHES_PER_IMAGE].convert("RGB")
 
     return get
 
@@ -385,6 +388,7 @@ class CobraColorizer:
             library_emb = self.index_library(library)
         models = self.styles[params.style]
         index_cache: dict[tuple[int, int], tuple] = {}
+        library_getters: dict[tuple[int, int], Callable[[int], Image.Image]] = {}
         results: list[PageResult] = []
         sync = torch.cuda.synchronize if DEVICE == "cuda" else (lambda: None)
         library_index_seconds = 0.0
@@ -410,7 +414,9 @@ class CobraColorizer:
             if use_library:
                 if library_index_seconds:
                     timings["library_index"], library_index_seconds = library_index_seconds, 0.0
-                pools.append(("library", _library_patch_getter(library, resolution), library_emb, params.library_top_k))
+                if resolution not in library_getters:
+                    library_getters[resolution] = _library_patch_getter(library, resolution)
+                pools.append(("library", library_getters[resolution], library_emb, params.library_top_k))
 
             t = time.perf_counter()
             sketch = self._sketch(page, params.style, resolution)
@@ -427,20 +433,24 @@ class CobraColorizer:
             sync()
             timings["diffusion"] = time.perf_counter() - t
 
-            t = time.perf_counter()
-            image = self._super_resolve(models, low, sketch, resolution)
-            sync()
-            timings["super_resolution"] = time.perf_counter() - t
+            image = low
+            if params.super_resolution:
+                t = time.perf_counter()
+                image = self._super_resolve(models, low, sketch, resolution)
+                sync()
+                timings["super_resolution"] = time.perf_counter() - t
 
             background = None
             if params.background_pass:
                 t = time.perf_counter()
-                bg_pool = [("background", _library_patch_getter(library, resolution), library_emb,
-                            params.background_top_k)]
+                bg_getter = library_getters.get(resolution) or _library_patch_getter(library, resolution)
+                bg_pool = [("background", bg_getter, library_emb, params.background_top_k)]
                 bg_refs, bg_info = self._retrieve(page, bg_pool, resolution)
                 retrieval_info.update(bg_info)
                 low_bg = self._generate(models, sketch, bg_refs, resolution, params)
-                background = self._super_resolve(models, low_bg, sketch, resolution)
+                background = (
+                    self._super_resolve(models, low_bg, sketch, resolution) if params.super_resolution else low_bg
+                )
                 sync()
                 timings["background_pass"] = time.perf_counter() - t
             timings["page_total"] = sum(timings.values())
