@@ -27,7 +27,9 @@ def load_library(root: Path = LIBRARY_DIR) -> dict[str, list[Image.Image]]:
         for f in sorted(folder.iterdir()):
             if f.suffix.lower() in IMAGE_EXTS:
                 with Image.open(f) as img:
-                    images.append(img.convert("RGB"))
+                    rgb = img.convert("RGB")
+                rgb.info["library_name"] = f"{folder.name}/{f.stem}"
+                images.append(rgb)
         if images:
             sets[folder.name] = images
     log.info("color library: %s", {k: len(v) for k, v in sets.items()} or "empty")
