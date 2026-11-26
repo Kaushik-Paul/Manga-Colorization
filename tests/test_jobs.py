@@ -249,3 +249,49 @@ def test_library_lists_stored_archives_and_deletes_orphans(tmp_path):
     with pytest.raises(ValueError):
         store.delete_stored("../raw")
     assert JobOptions()  # options still constructible (import sanity)
+
+
+def _gray_png(seed: int, size=(300, 420)) -> bytes:
+    import numpy as np
+
+    rng = np.random.default_rng(seed)  # screentone-like noise: a PNG that compresses poorly
+    buf = io.BytesIO()
+    Image.fromarray(rng.integers(150, 255, size[::-1], dtype=np.uint8)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_png_pages_become_jpeg_no_larger_than_the_source(env):
+    storage, store, tmp = env
+    upload = tmp / "png.zip"
+    with zipfile.ZipFile(upload, "w") as zf:
+        zf.writestr("00.png", _png((200, 40, 40)))  # colored cover: stays PNG, byte for byte
+        for i in range(1, 6):
+            zf.writestr(f"{i:02d}.png", _gray_png(i))
+        zf.writestr("05.jpg", _jpg(120))  # '05.png' -> '05.jpg' would collide: 05.png stays PNG
+        zf.writestr("ComicInfo.xml", "<ComicInfo/>")
+    job = store.create(upload, "pngs.cbz", JobOptions())
+    run_all(store, FakeGpu(), tmp)
+    assert store.get(job.id).status == jobs.DONE
+    out = tmp / "out.zip"
+    storage.download_file(f"colorization/colored/{job.id}/pngs.cbz", out)
+    with zipfile.ZipFile(upload) as a, zipfile.ZipFile(out) as b:
+        names = [i.filename for i in b.infolist()]
+        assert names == ["00.png", "01.jpg", "02.jpg", "03.jpg", "04.jpg", "05.png", "05.jpg", "ComicInfo.xml"]
+        assert b.read("00.png") == a.read("00.png")
+        for i in range(1, 5):
+            assert Image.open(io.BytesIO(b.read(f"{i:02d}.jpg"))).format == "JPEG"
+            assert len(b.read(f"{i:02d}.jpg")) <= len(a.read(f"{i:02d}.png"))
+        assert Image.open(io.BytesIO(b.read("05.png"))).format == "PNG"
+
+
+def test_encode_page_keeps_jpeg_and_webp_formats():
+    from main.archive import PageEntry
+    from main.jobs import encode_page, output_name
+
+    img = Image.new("RGB", (64, 64), (30, 90, 200))
+    assert encode_page(img, PageEntry(1, "a/1.JPG", _jpg(100)))[1] == ".jpg"
+    webp = io.BytesIO()
+    img.save(webp, "WEBP")
+    data, ext = encode_page(img, PageEntry(1, "1.webp", webp.getvalue()))
+    assert ext == ".webp" and Image.open(io.BytesIO(data)).format == "WEBP"
+    assert output_name("a/1.JPG", ".jpg") == "a/1.JPG" and output_name("a/b.c/1.png", ".jpg") == "a/b.c/1.jpg"
