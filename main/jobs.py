@@ -1,0 +1,621 @@
+"""Archive jobs: state, persistence, and the background worker that colorizes them.
+
+One worker thread processes one job at a time, one GPU call (`settings.max_pages_per_call`
+pages) after another. Everything needed to resume lives in storage, so a Space restart, a
+closed browser tab or a used-up daily quota never loses work:
+
+    raw/<id>/<name>            the upload (source of truth for pages)
+    jobs/<id>/job.json         status, options, counters; written on state changes
+    jobs/<id>/chunks/<n>.zip   finished pages of GPU call n; on resume, finished calls are skipped
+
+Pages that are already in color (e.g. the cover) are kept byte for byte and become the
+series references. Each call also gets the previous call's finished pages as a separate,
+low-weight "chain" pool so the chapter's palette carries forward. The output archive has the
+same name, entry names, order and non-image files as the upload.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import re
+import secrets
+import shutil
+import threading
+import time
+import traceback
+import zipfile
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import timedelta
+from pathlib import Path, PurePosixPath
+from typing import Protocol
+
+from PIL import Image
+
+from main.archive import ArchiveError, PageEntry, read_pages
+from main.colorizer.postprocess import DEFAULT_PRESET, PRESETS, restore_original_detail
+from main.references import color_fraction
+from main.storage import Layout, Storage, check_file_name, read_json, write_json
+
+log = logging.getLogger(__name__)
+
+ARCHIVE_EXTS = {".zip", ".cbz"}
+COLOR_PAGE_THRESHOLD = 0.02  # share of clearly colored pixels (main/references.py)
+MAX_SERIES_REFERENCES = 8  # colored pages used as references (more costs embedding time)
+DOWNLOAD_URL_TTL = timedelta(hours=12)
+
+QUEUED, PREPARING, RUNNING, WAITING_QUOTA, PACKAGING = "queued", "preparing", "running", "waiting_quota", "packaging"
+DONE, FAILED, CANCELLED = "done", "failed", "cancelled"
+ACTIVE = {QUEUED, PREPARING, RUNNING, WAITING_QUOTA, PACKAGING}
+FINAL = {DONE, FAILED, CANCELLED}
+
+
+@dataclass
+class JobOptions:
+    color_preset: str = DEFAULT_PRESET
+    background_variety: bool = True  # generic scene library (library_top_k 2)
+    chain: bool = False  # previous call's pages as a low-weight pool (off: not clearly better, +0.4 s/page)
+    steps: int = 10
+    style: str = "shadow"
+
+
+@dataclass
+class Job:
+    id: str
+    name: str  # original upload name, exactly as the user's file was called
+    size_bytes: int
+    created: float
+    options: JobOptions = field(default_factory=JobOptions)
+    status: str = QUEUED
+    message: str = "Waiting to start"
+    updated: float = 0.0
+    total_pages: int = 0  # image pages in the archive
+    color_pages: int = 0  # kept as-is and used as references
+    to_color: int = 0  # grayscale pages to colorize
+    done_pages: int = 0  # grayscale pages finished
+    failed_pages: list[str] = field(default_factory=list)  # entry names kept uncolored after errors
+    chunks_total: int = 0
+    gpu_seconds: float = 0.0
+    started: float | None = None
+    finished: float | None = None
+    wait_until: float | None = None  # when status == waiting_quota
+    error: str | None = None
+    output_size: int | None = None
+
+    @property
+    def progress(self) -> float:
+        if self.status == DONE:
+            return 1.0
+        return self.done_pages / self.to_color if self.to_color else 0.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Job:
+        data = dict(data)
+        data["options"] = JobOptions(**data.get("options", {}))
+        known = set(cls.__dataclass_fields__)
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+class QuotaExceeded(RuntimeError):
+    def __init__(self, message: str, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+@dataclass
+class GpuResult:
+    images: list[Image.Image]  # raw model output per page, in input order
+    gpu_seconds: float
+    report: dict = field(default_factory=dict)
+
+
+class GpuClient(Protocol):
+    def colorize(
+        self, pages: list[Image.Image], references: list[Image.Image], chain: list[Image.Image], options: JobOptions
+    ) -> GpuResult: ...
+
+
+_WAIT_RE = re.compile(r"[Tt]ry again in (?:(\d+) days?, )?(\d+):(\d{2}):(\d{2})")
+
+
+def quota_retry_after(message: str) -> float | None:
+    """Seconds to wait if `message` is a ZeroGPU quota/capacity error, else None."""
+    if "quota" in message.lower() and "exceeded" in message.lower():
+        m = _WAIT_RE.search(message)
+        if m:
+            days, h, mnt, s = (int(x) if x else 0 for x in m.groups())
+            return days * 86400 + h * 3600 + mnt * 60 + s + 30
+        return 3600.0
+    if "GPU limit" in message or "No GPU was available" in message or "runs limit" in message:
+        return 300.0
+    return None
+
+
+def new_job_id() -> str:
+    return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(3)
+
+
+def encode_like(image: Image.Image, ext: str) -> bytes:
+    """Encode a finished page in the same format as the source page."""
+    buf = io.BytesIO()
+    ext = ext.lower()
+    if ext in {".jpg", ".jpeg"}:
+        image.convert("RGB").save(buf, "JPEG", quality=92, optimize=True)
+    elif ext == ".webp":
+        image.convert("RGB").save(buf, "WEBP", quality=92, method=4)
+    else:
+        image.save(buf, "PNG", compress_level=6)
+    return buf.getvalue()
+
+
+def plan_chunks(gray_indices: list[int], size: int) -> list[list[int]]:
+    return [gray_indices[i : i + size] for i in range(0, len(gray_indices), size)]
+
+
+def pick_references(color_indices: list[int], limit: int = MAX_SERIES_REFERENCES) -> list[int]:
+    """Up to `limit` colored pages, spread over the archive (covers + inserts)."""
+    if len(color_indices) <= limit:
+        return list(color_indices)
+    step = len(color_indices) / limit
+    return [color_indices[int(i * step)] for i in range(limit)]
+
+
+class JobStore:
+    """In-memory job table backed by storage. All methods are thread safe."""
+
+    def __init__(self, storage: Storage) -> None:
+        self.storage = storage
+        self.layout = Layout(storage.prefix)
+        self._jobs: dict[str, Job] = {}
+        self._lock = threading.RLock()
+        self._cancel: set[str] = set()
+        self.wakeup = threading.Event()
+
+    def load(self) -> None:
+        keys = [k for k in self.storage.list(self.layout.jobs_root()) if k.endswith("/job.json")]
+        loaded = {}
+        for key in keys:
+            data = read_json(self.storage, key)
+            if data:
+                job = Job.from_dict(data)
+                if job.status in {PREPARING, RUNNING, PACKAGING}:
+                    job.status, job.message = QUEUED, "Resuming after a restart"
+                loaded[job.id] = job
+        with self._lock:
+            self._jobs = loaded
+        log.info("Loaded %d jobs from storage", len(loaded))
+
+    def list(self) -> list[Job]:
+        with self._lock:
+            return sorted((Job.from_dict(j.to_dict()) for j in self._jobs.values()), key=lambda j: -j.created)
+
+    def get(self, job_id: str) -> Job | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return Job.from_dict(job.to_dict()) if job else None
+
+    def update(self, job_id: str, persist: bool = False, **changes) -> Job:
+        with self._lock:
+            job = self._jobs[job_id]
+            for k, v in changes.items():
+                setattr(job, k, v)
+            job.updated = time.time()
+            snapshot = Job.from_dict(job.to_dict())
+        if persist:
+            write_json(self.storage, self.layout.job(job_id), snapshot.to_dict())
+        return snapshot
+
+    def create(self, upload: Path, name: str, options: JobOptions) -> Job:
+        """Validate the upload, store it, and queue a job for it."""
+        check_file_name(name)
+        if PurePosixPath(name).suffix.lower() not in ARCHIVE_EXTS:
+            raise ValueError("Upload a .zip or .cbz archive.")
+        if not zipfile.is_zipfile(upload):
+            raise ValueError(f"{name} is not a valid ZIP/CBZ archive.")
+        if options.color_preset not in PRESETS:
+            raise ValueError(f"Unknown color preset {options.color_preset!r}.")
+        pages = read_pages(upload)  # raises ArchiveError for unsafe or oversized archives
+        if not pages:
+            raise ValueError("No images (.png, .jpg, .jpeg, .webp) found in the archive.")
+        job = Job(id=new_job_id(), name=name, size_bytes=upload.stat().st_size, created=time.time(), options=options)
+        job.total_pages = len(pages)
+        job.updated = job.created
+        self.storage.upload_file(self.layout.raw(job.id, name), upload, "application/zip")
+        write_json(self.storage, self.layout.job(job.id), job.to_dict())
+        with self._lock:
+            self._jobs[job.id] = job
+        self.wakeup.set()
+        return Job.from_dict(job.to_dict())
+
+    def cancel(self, job_id: str) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.status in FINAL:
+                return
+            self._cancel.add(job_id)
+            if job.status in {QUEUED, WAITING_QUOTA}:
+                self._cancel.discard(job_id)
+                self.update(job_id, persist=True, status=CANCELLED, message="Cancelled", finished=time.time())
+
+    def cancel_requested(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._cancel
+
+    def clear_cancel(self, job_id: str) -> None:
+        with self._lock:
+            self._cancel.discard(job_id)
+
+    def retry(self, job_id: str) -> None:
+        """Re-queue a failed/cancelled job; finished GPU calls are kept and skipped."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.status not in {FAILED, CANCELLED}:
+                return
+        self.update(job_id, persist=True, status=QUEUED, message="Queued again", error=None, finished=None)
+        self.wakeup.set()
+
+    def delete(self, job_id: str) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            if job.status in ACTIVE - {QUEUED, WAITING_QUOTA}:
+                raise ValueError("Cancel the job before deleting it.")
+            del self._jobs[job_id]
+        for prefix in self.layout.job_prefixes(job_id):
+            self.storage.delete_prefix(prefix)
+
+    def download_url(self, job_id: str) -> str | None:
+        job = self.get(job_id)
+        if not job or job.status != DONE:
+            return None
+        return self.storage.download_url(self.layout.colored(job.id, job.name), job.name, DOWNLOAD_URL_TTL)
+
+    def next_runnable(self, now: float | None = None) -> Job | None:
+        now = time.time() if now is None else now
+        with self._lock:
+            ready = [
+                j
+                for j in self._jobs.values()
+                if j.status == QUEUED or (j.status == WAITING_QUOTA and (j.wait_until or 0) <= now)
+            ]
+            return Job.from_dict(min(ready, key=lambda j: j.created).to_dict()) if ready else None
+
+    def next_wakeup(self) -> float | None:
+        with self._lock:
+            waits = [j.wait_until for j in self._jobs.values() if j.status == WAITING_QUOTA and j.wait_until]
+            return min(waits) if waits else None
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Budget:
+    """Our own guard on daily GPU use, on top of ZeroGPU's quota errors (which are the ground
+    truth). Rolling 24 h window of measured GPU-function seconds, padded per call because the
+    quota also counts startup and transfer time. Persisted so restarts keep counting."""
+
+    WINDOW = 86400.0
+
+    def __init__(self, storage: Storage, limit_seconds: float, per_call_overhead: float = 2.0) -> None:
+        self.storage = storage
+        self.key = f"{storage.prefix}/usage.json"
+        self.limit = limit_seconds
+        self.overhead = per_call_overhead
+        self._lock = threading.Lock()
+        data = read_json(storage, self.key) or {}
+        self._calls: list[tuple[float, float]] = [tuple(c) for c in data.get("calls", [])]
+
+    def _prune(self, now: float) -> None:
+        self._calls = [c for c in self._calls if now - c[0] < self.WINDOW]
+
+    def used(self, now: float | None = None) -> float:
+        now = time.time() if now is None else now
+        with self._lock:
+            self._prune(now)
+            return sum(s for _, s in self._calls)
+
+    def record(self, gpu_seconds: float, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self._lock:
+            self._calls.append((now, round(gpu_seconds + self.overhead, 1)))
+            self._prune(now)
+
+    def save(self) -> None:
+        with self._lock:
+            data = {"calls": list(self._calls)}
+        write_json(self.storage, self.key, data)
+
+    def wait_needed(self, next_call: float, now: float | None = None) -> float:
+        """Seconds until `next_call` more seconds fit under the limit (0 = go ahead)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._prune(now)
+            total = sum(s for _, s in self._calls)
+            if total + next_call <= self.limit:
+                return 0.0
+            for ts, s in self._calls:  # oldest first: when enough has aged out of the window
+                total -= s
+                if total + next_call <= self.limit:
+                    return ts + self.WINDOW - now + 1
+            return self.WINDOW
+
+
+class Worker:
+    """Background thread: runs queued jobs one GPU call at a time."""
+
+    def __init__(
+        self,
+        store: JobStore,
+        gpu: GpuClient,
+        work_dir: Path,
+        chunk_size: int = 4,
+        on_progress: Callable[[Job], None] | None = None,
+        budget: Budget | None = None,
+        estimate_call_seconds: float = 20.0,
+    ) -> None:
+        self.budget = budget
+        self.estimate_call_seconds = estimate_call_seconds
+        self.store = store
+        self.gpu = gpu
+        self.work_dir = Path(work_dir)
+        self.chunk_size = chunk_size
+        self.on_progress = on_progress
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    # ---- lifecycle ----
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._loop, name="colorize-worker", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.store.wakeup.set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            job = self.store.next_runnable()
+            if job is None:
+                wake = self.store.next_wakeup()
+                timeout = 60.0 if wake is None else max(1.0, min(60.0, wake - time.time()))
+                self.store.wakeup.wait(timeout)
+                self.store.wakeup.clear()
+                continue
+            self.run_job(job.id)
+
+    # ---- one job ----
+
+    def workspace(self, job_id: str) -> Path:
+        return self.work_dir / job_id
+
+    def run_job(self, job_id: str) -> None:
+        try:
+            self._run(job_id)
+        except Cancelled:
+            self.store.clear_cancel(job_id)
+            self.store.update(job_id, persist=True, status=CANCELLED, message="Cancelled", finished=time.time())
+        except QuotaExceeded as exc:
+            until = time.time() + exc.retry_after
+            local = time.strftime("%H:%M UTC", time.gmtime(until))
+            self.store.update(
+                job_id,
+                persist=True,
+                status=WAITING_QUOTA,
+                wait_until=until,
+                message=f"Daily GPU quota used up; continues automatically at {local}",
+            )
+        except (ArchiveError, ValueError) as exc:
+            self.store.update(
+                job_id, persist=True, status=FAILED, error=str(exc), message=str(exc), finished=time.time()
+            )
+        except Exception as exc:  # unexpected: keep the trace in logs, a short reason in the UI
+            log.error("Job %s failed:\n%s", job_id, traceback.format_exc())
+            self.store.update(
+                job_id,
+                persist=True,
+                status=FAILED,
+                error=f"{type(exc).__name__}: {exc}"[:500],
+                message="Failed (see details); Retry continues from the last finished pages",
+                finished=time.time(),
+            )
+
+    def _check_cancel(self, job_id: str) -> None:
+        if self.store.cancel_requested(job_id):
+            raise Cancelled
+
+    def _run(self, job_id: str) -> None:
+        store, layout = self.store, self.store.layout
+        job = store.update(job_id, persist=True, status=PREPARING, message="Preparing pages", wait_until=None)
+        ws = self.workspace(job_id)
+        (ws / "pages").mkdir(parents=True, exist_ok=True)
+        source = ws / "source.zip"
+        if not source.exists():
+            store.storage.download_file(layout.raw(job.id, job.name), source)
+        pages = read_pages(source)
+        by_index = {p.index: p for p in pages}
+        fractions = {p.index: color_fraction(p.open()) for p in pages}
+        color = [i for i, f in fractions.items() if f >= COLOR_PAGE_THRESHOLD]
+        gray = [i for i in by_index if i not in set(color)]
+        if not gray:
+            raise ValueError("Every page is already in color; nothing to colorize.")
+        chunks = plan_chunks(gray, self.chunk_size)
+        job = store.update(
+            job_id, total_pages=len(pages), color_pages=len(color), to_color=len(gray), chunks_total=len(chunks)
+        )
+        references = [by_index[i].open().convert("RGB") for i in pick_references(color)]
+
+        done = self._restore_checkpoints(job, chunks)
+        finished_pages = sum(len(chunks[n]) for n in done)
+        job = store.update(
+            job_id,
+            persist=True,
+            status=RUNNING,
+            started=job.started or time.time(),
+            done_pages=finished_pages,
+            message=f"Colorizing ({finished_pages}/{len(gray)} pages)",
+        )
+
+        failed = list(job.failed_pages)
+        for n, chunk in enumerate(chunks):
+            if n in done:
+                continue
+            self._check_cancel(job_id)
+            if self.budget:
+                wait = self.budget.wait_needed(self.estimate_call_seconds)
+                if wait:
+                    self.budget.save()
+                    raise QuotaExceeded("Daily GPU budget reached", wait)
+            chain = self._chain_for(job, chunks, n) if job.options.chain else []
+            entries = [by_index[i] for i in chunk]
+            outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain)
+            self._save_chunk(job, n, entries, outputs)
+            failed += chunk_failed
+            finished_pages += len(chunk)
+            if self.budget and gpu_seconds:
+                self.budget.record(gpu_seconds)
+                if n % 10 == 9:
+                    self.budget.save()
+            job = store.update(
+                job_id,
+                persist=n % 10 == 9,  # job.json every 10 calls; chunk files are the real resume points
+                done_pages=finished_pages,
+                gpu_seconds=round(job.gpu_seconds + gpu_seconds, 1),
+                failed_pages=failed,
+                message=f"Colorizing ({finished_pages}/{len(gray)} pages)",
+            )
+            if self.on_progress:
+                self.on_progress(job)
+
+        self._check_cancel(job_id)
+        if self.budget:
+            self.budget.save()
+        store.update(job_id, persist=True, status=PACKAGING, message="Building the colored archive")
+        size = self._package(job, source, by_index)
+        store.storage.delete_prefix(layout.chunks(job_id))
+        note = f" ({len(failed)} pages left uncolored after errors)" if failed else ""
+        store.update(
+            job_id,
+            persist=True,
+            status=DONE,
+            output_size=size,
+            finished=time.time(),
+            message=f"Done: {len(gray)} pages colored{note}",
+        )
+        (ws / "source.zip").unlink(missing_ok=True)  # colored pages stay for previews until cleanup
+
+    # ---- helpers ----
+
+    def _page_path(self, job: Job, entry: PageEntry) -> Path:
+        return self.workspace(job.id) / "pages" / f"{entry.index:05d}{entry.ext}"
+
+    def _restore_checkpoints(self, job: Job, chunks: list[list[int]]) -> set[int]:
+        """Finished GPU calls from storage (after a restart they are not on local disk)."""
+        layout, storage = self.store.layout, self.store.storage
+        done = set()
+        for key in storage.list(layout.chunks(job.id)):
+            try:
+                n = int(PurePosixPath(key).stem)
+            except ValueError:
+                continue
+            if n >= len(chunks):
+                continue
+            data = storage.read_bytes(key)
+            if data is None:
+                continue
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                for info in zf.infolist():
+                    name = PurePosixPath(info.filename).name  # our own files, but never trust paths
+                    (self.workspace(job.id) / "pages" / name).write_bytes(zf.read(info))
+            done.add(n)
+        return done
+
+    def _chain_for(self, job: Job, chunks: list[list[int]], n: int) -> list[Image.Image]:
+        if n == 0:
+            return []
+        chain = []
+        for index in chunks[n - 1]:
+            matches = list((self.workspace(job.id) / "pages").glob(f"{index:05d}.*"))
+            if matches:
+                chain.append(Image.open(matches[0]).convert("RGB"))
+        return chain
+
+    def _colorize_chunk(
+        self, job: Job, entries: list[PageEntry], references: list[Image.Image], chain: list[Image.Image]
+    ) -> tuple[list[Image.Image], float, list[str]]:
+        """Returns final pages (source line art + model color), GPU seconds, failed entry names.
+        Retries transient errors; after that, pages are kept uncolored rather than dropped."""
+        sources = [e.open() for e in entries]
+        enhance = PRESETS[job.options.color_preset]
+        last_error: Exception | None = None
+        for attempt in range(3):
+            self._check_cancel(job.id)
+            try:
+                result = self.gpu.colorize([s.convert("RGB") for s in sources], references, chain, job.options)
+            except Exception as exc:  # classify: quota waits, everything else retried
+                wait = quota_retry_after(str(exc))
+                if wait is not None:
+                    raise QuotaExceeded(str(exc), wait) from exc
+                last_error = exc
+                log.warning("Job %s: GPU call failed (attempt %d): %s", job.id, attempt + 1, exc)
+                time.sleep(5 * (attempt + 1))
+                continue
+            pairs = zip(sources, result.images, strict=True)
+            finals = [restore_original_detail(src, img, enhance) for src, img in pairs]
+            return finals, result.gpu_seconds, []
+        log.error("Job %s: giving up on pages %s: %s", job.id, [e.name for e in entries], last_error)
+        return [s.convert("RGB") for s in sources], 0.0, [e.name for e in entries]
+
+    def _save_chunk(self, job: Job, n: int, entries: list[PageEntry], outputs: list[Image.Image]) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            for entry, image in zip(entries, outputs, strict=True):
+                data = encode_like(image, entry.ext)
+                path = self._page_path(job, entry)
+                path.write_bytes(data)
+                zf.writestr(path.name, data)
+        self.store.storage.write_bytes(self.store.layout.chunk(job.id, n), buf.getvalue(), "application/zip")
+
+    def _package(self, job: Job, source: Path, by_index: dict[int, PageEntry]) -> int:
+        """Same entries, names and order as the upload; grayscale pages replaced by colored ones."""
+        colored_by_name = {}
+        for entry in by_index.values():
+            path = self._page_path(job, entry)
+            if path.exists():
+                colored_by_name[entry.name] = path
+        out = self.workspace(job.id) / "output.zip"
+        with zipfile.ZipFile(source) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                if info.is_dir():
+                    continue
+                p = PurePosixPath(info.filename)
+                if p.is_absolute() or ".." in p.parts:
+                    continue
+                if info.filename in colored_by_name:
+                    # Pages are already compressed (JPEG/WebP/PNG); deflating again only costs CPU.
+                    dst.write(colored_by_name[info.filename], info.filename, compress_type=zipfile.ZIP_STORED)
+                else:
+                    dst.writestr(info, src.read(info))
+        self.store.storage.upload_file(self.store.layout.colored(job.id, job.name), out, "application/zip")
+        size = out.stat().st_size
+        out.unlink()
+        return size
+
+    def cleanup(self, keep_latest: int = 6) -> None:
+        """Drop local workspaces of finished jobs beyond the newest few (Space disk is limited)."""
+        finished = [j for j in self.store.list() if j.status in FINAL]
+        known = {j.id for j in self.store.list()}
+        for job in finished[keep_latest:]:
+            shutil.rmtree(self.workspace(job.id), ignore_errors=True)
+        if self.work_dir.exists():
+            for d in self.work_dir.iterdir():
+                if d.is_dir() and d.name not in known:
+                    shutil.rmtree(d, ignore_errors=True)
