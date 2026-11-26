@@ -85,6 +85,7 @@ def main() -> None:
         help="add each chunk's colorized pages to the reference set for later chunks (consistency experiment)",
     )
     parser.add_argument("--no-detail", action="store_true", help="skip the original-detail variant")
+    parser.add_argument("--color-preset", default="subtle", help="CPU color boost on the Space: off/subtle/medium")
     parser.add_argument("--quota-used-minutes", type=float, help="quota used per HF billing page, if you measured it")
     parser.add_argument("--out", type=Path, help="default output/benchmarks/<timestamp>")
     args = parser.parse_args()
@@ -120,6 +121,7 @@ def main() -> None:
                 args.top_k,
                 args.seed,
                 not args.no_detail,
+                args.color_preset,
                 api_name="/colorize_pages",
             )
         except Exception as exc:  # keep going; failures are part of the measurement
@@ -149,7 +151,10 @@ def main() -> None:
     per_page_samples = [p["timings"]["page_total"] for c in calls for p in c["page_reports"]]
     summary = {
         "space": args.space,
-        "params": {k: getattr(args, k) for k in ("style", "steps", "top_k", "seed", "chunk_size", "chain")},
+        "params": {
+            k: getattr(args, k)
+            for k in ("style", "steps", "top_k", "seed", "chunk_size", "chain", "color_preset")
+        },
         "pages_requested": len(pages),
         "pages_succeeded": done_pages,
         "failed_chunks": failures,
