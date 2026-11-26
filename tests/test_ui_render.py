@@ -1,7 +1,7 @@
 from main import jobs
 from main.jobs import Job, JobOptions
 from main.quota import QuotaSnapshot
-from main.ui_render import JobView, human_bytes, human_duration, job_card, job_list, status_bar
+from main.ui.render import JobView, human_bytes, human_duration, job_card, job_list, status_bar
 
 
 def _job(**kw) -> Job:
