@@ -152,17 +152,49 @@ def new_job_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(3)
 
 
-def encode_like(image: Image.Image, ext: str) -> bytes:
-    """Encode a finished page in the same format as the source page."""
-    buf = io.BytesIO()
-    ext = ext.lower()
-    if ext in {".jpg", ".jpeg"}:
-        image.convert("RGB").save(buf, "JPEG", quality=92, optimize=True)
-    elif ext == ".webp":
-        image.convert("RGB").save(buf, "WEBP", quality=92, method=4)
-    else:
+OUTPUT_QUALITIES = (95, 93, 91, 89)  # highest that keeps a page within its source's size
+
+
+def output_name(name: str, ext: str) -> str:
+    """Archive entry name for a page re-encoded as `ext` (same folder and stem)."""
+    p = PurePosixPath(name)
+    return name if p.suffix.lower() == ext else str(p.with_suffix(ext))
+
+
+def encode_page(image: Image.Image, source: PageEntry, taken: set[str] = frozenset()) -> tuple[bytes, str]:
+    """Encode a finished page about as small as its source page, without visible loss.
+    Returns (bytes, extension).
+
+    Colored PNGs come out ~3x the size of the grayscale originals (72 MB from a 22 MB
+    archive), so lossless sources become JPEG: quality 95 with 4:2:0 chroma measured 0.97x
+    the source size at 44 dB PSNR against the PNG (archive 273529, 54 pages). Chroma comes
+    from a ~1 MP model output anyway, so subsampling it loses nothing real; the line art is
+    in luma, which stays full resolution. JPEG and WebP sources keep their format. Quality
+    steps down (not below 89) only while the page is still larger than its source. A PNG
+    stays PNG only if `<stem>.jpg` is already taken by another entry.
+    """
+    rgb = image.convert("RGB")
+    if source.ext == ".webp":
+        fmt, ext = "WEBP", ".webp"
+    elif source.ext in (".jpg", ".jpeg"):
+        fmt, ext = "JPEG", source.ext
+    elif output_name(source.name, ".jpg") in taken:
+        buf = io.BytesIO()
         image.save(buf, "PNG", compress_level=6)
-    return buf.getvalue()
+        return buf.getvalue(), source.ext
+    else:
+        fmt, ext = "JPEG", ".jpg"
+    data = b""
+    for quality in OUTPUT_QUALITIES:
+        buf = io.BytesIO()
+        if fmt == "JPEG":
+            rgb.save(buf, "JPEG", quality=quality, subsampling=2, optimize=True)
+        else:
+            rgb.save(buf, "WEBP", quality=quality, method=4)
+        data = buf.getvalue()
+        if len(data) <= len(source.data):
+            break
+    return data, ext
 
 
 def plan_chunks(gray_indices: list[int], size: int) -> list[list[int]]:
@@ -483,6 +515,7 @@ class Worker:
             store.storage.download_file(layout.raw(job.id, job.name), source)
         pages = read_pages(source)
         by_index = {p.index: p for p in pages}
+        taken = {p.name for p in pages}
         fractions = {p.index: color_fraction(p.open()) for p in pages}
         color = [i for i, f in fractions.items() if f >= COLOR_PAGE_THRESHOLD]
         gray = [i for i in by_index if i not in set(color)]
@@ -518,7 +551,7 @@ class Worker:
             chain = self._chain_for(job, chunks, n) if job.options.chain else []
             entries = [by_index[i] for i in chunk]
             outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain)
-            self._save_chunk(job, n, entries, outputs)
+            self._save_chunk(job, n, entries, outputs, taken)
             failed += chunk_failed
             finished_pages += len(chunk)
             if self.budget and gpu_seconds:
@@ -557,8 +590,10 @@ class Worker:
 
     # ---- helpers ----
 
-    def _page_path(self, job: Job, entry: PageEntry) -> Path:
-        return self.workspace(job.id) / "pages" / f"{entry.index:05d}{entry.ext}"
+    def _page_file(self, job: Job, index: int) -> Path | None:
+        """Finished page on local disk (its extension may differ from the source's)."""
+        matches = sorted((self.workspace(job.id) / "pages").glob(f"{index:05d}.*"))
+        return matches[0] if matches else None
 
     def _restore_checkpoints(self, job: Job, chunks: list[list[int]]) -> set[int]:
         """Finished GPU calls from storage (after a restart they are not on local disk)."""
@@ -617,22 +652,25 @@ class Worker:
         log.error("Job %s: giving up on pages %s: %s", job.id, [e.name for e in entries], last_error)
         return [s.convert("RGB") for s in sources], 0.0, [e.name for e in entries]
 
-    def _save_chunk(self, job: Job, n: int, entries: list[PageEntry], outputs: list[Image.Image]) -> None:
+    def _save_chunk(
+        self, job: Job, n: int, entries: list[PageEntry], outputs: list[Image.Image], taken: set[str]
+    ) -> None:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
             for entry, image in zip(entries, outputs, strict=True):
-                data = encode_like(image, entry.ext)
-                path = self._page_path(job, entry)
+                data, ext = encode_page(image, entry, taken)
+                path = self.workspace(job.id) / "pages" / f"{entry.index:05d}{ext}"
                 path.write_bytes(data)
                 zf.writestr(path.name, data)
         self.store.storage.write_bytes(self.store.layout.chunk(job.id, n), buf.getvalue(), "application/zip")
 
     def _package(self, job: Job, source: Path, by_index: dict[int, PageEntry]) -> int:
-        """Same entries, names and order as the upload; grayscale pages replaced by colored ones."""
+        """Same entries and order as the upload; grayscale pages replaced by colored ones. A page
+        re-encoded in another format keeps its folder and stem (`12.png` -> `12.jpg`)."""
         colored_by_name = {}
         for entry in by_index.values():
-            path = self._page_path(job, entry)
-            if path.exists():
+            path = self._page_file(job, entry.index)
+            if path is not None:
                 colored_by_name[entry.name] = path
         out = self.workspace(job.id) / "output.zip"
         with zipfile.ZipFile(source) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
@@ -644,7 +682,9 @@ class Worker:
                     continue
                 if info.filename in colored_by_name:
                     # Pages are already compressed (JPEG/WebP/PNG); deflating again only costs CPU.
-                    dst.write(colored_by_name[info.filename], info.filename, compress_type=zipfile.ZIP_STORED)
+                    page = colored_by_name[info.filename]
+                    name = output_name(info.filename, page.suffix.lower())
+                    dst.write(page, name, compress_type=zipfile.ZIP_STORED)
                 else:
                     dst.writestr(info, src.read(info))
         self.store.storage.upload_file(self.store.layout.colored(job.id, job.name), out, "application/zip")
