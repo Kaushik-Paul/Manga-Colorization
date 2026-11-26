@@ -116,6 +116,11 @@ def main() -> None:
 
     from huggingface_hub import get_token
 
+    from main import auth
+
+    api_key = auth.internal_key()
+    if not api_key:
+        raise SystemExit("Set APP_PASSWORD in .env (same as the Space secret); the probe API needs it")
     client = Client(args.space, hf_token=os.environ.get("HF_TOKEN") or get_token(), verbose=False)
     calls, failures = [], []
     chain_refs: list[Path] = []
@@ -139,6 +144,7 @@ def main() -> None:
                 args.super_resolution,
                 [handle_file(str(r)) for r in chain_refs],
                 args.chain_top_k,
+                api_key,
                 api_name="/colorize_pages",
             )
         except Exception as exc:  # keep going; failures are part of the measurement
