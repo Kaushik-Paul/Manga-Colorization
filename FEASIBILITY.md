@@ -113,3 +113,22 @@ Findings: the library helps modestly and inconsistently, because Cobra favors it
 match (series similarity 0.72 vs library 0.55–0.58). The extra cost is almost entirely
 re-indexing the library in every call (6.7 s per resolution), which caching removes.
 Visual review pending: `output/benchmarks/compare_library_{273529,406030}/`.
+
+**User verdict on the library variants:** `E` (cover top-k 2 + library 4, "lib_heavy") looked
+best; it is now the default. Caching the library embeddings (#10) cut its cost from 6.2 to
+**4.6 GPU s/page** (first call after a Space restart pays ~6.5 s once).
+
+**Two-pass backgrounds (experimental, #11):** characters from the series-guided pass,
+everything else from a library-only pass, joined with an anime-seg character mask (CPU, no
+quota). Same 4 pages × 2 archives:
+
+| | Single pass (lib_heavy) | Two-pass |
+|---|---|---|
+| GPU s/page | 4.6 | 8.4 (≈ 285 pages/day of quota) |
+| 273529 chroma / hues / entropy | 13.3 / 5.50 / 2.23 | 13.8 / 5.50 / 2.25 |
+| 406030 chroma / hues / entropy | 11.3 / 6.00 / 2.36 | 12.1 / 6.25 / 2.59 |
+
+anime-seg classed 53–93 % of most test pages as character (close-up panels), so the second
+pass recolors little. Off by default pending visual review:
+`output/benchmarks/compare_two_pass_{273529,406030}/` (single | two-pass) and the
+`_mask` files in `output/benchmarks/lib_*_H_two_pass/colored/`.
