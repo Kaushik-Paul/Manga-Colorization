@@ -73,7 +73,8 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 
 | Module | Role |
 |---|---|
-| `main/app.py` | Gradio app: login, uploads, job cards, preview, Library tab, hidden APIs, worker startup |
+| `main/app.py` | Entry point (the Space's `app_file`): builds storage, job store, quota and worker, registers the hidden GPU and benchmark APIs, hands everything to `main/ui` |
+| `main/ui/` | Gradio frontend. `layout.py`: `build_ui`, components and event wiring. `handlers.py`: `Handlers` (login, uploads, job cards, preview, Library tab) and `Services`, the backend they get from `app.py`. `render.py`: HTML for job cards, status bar and library (pure, testable). `assets.py`: theme, CSS, page JS |
 | `main/jobs.py` | `JobStore`, `Worker`, `JobOptions`: checkpoints, resume after restart, quota pauses, output encoding, packaging |
 | `main/gpu.py` | Model loading, caches, the `@spaces.GPU` function, the handoff endpoint |
 | `main/gpu_client.py` | How the worker reaches the GPU (self-call with `HF_TOKEN`) |
@@ -83,7 +84,6 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 | `main/archive.py` | Safe ZIP/CBZ reading (zip-bomb and path checks), natural page order |
 | `main/references.py` | Detects pages that are already colored |
 | `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library, generated once with FLUX.2 [klein] 4B; prompts, seeds and model revision in `library.json`), `segment.py` |
-| `main/ui_render.py`, `main/ui_assets.py` | HTML for job cards, status bar and library; theme, CSS, page JS |
 | `main/probe.py` | Hidden `/colorize_pages` API used by the benchmark |
 | `main/config.py` | All settings from environment variables (defaults documented inline) |
 | `main/scripts/` | `deploy_space`, `ui_dev`, `benchmark`, `compare_runs`, `prepare_test_set`, `postprocess_preview` |
@@ -113,7 +113,7 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
   - us-east1, Standard class, uniform access, public access prevention.
   - Soft delete is off, because soft-deleted bytes are billed.
   - A lifecycle rule deletes objects after 30 days; the Library tab's countdown
-    (`ui_render.RETENTION_DAYS`) relies on it.
+    (`ui/render.py:RETENTION_DAYS`) relies on it.
   - Service account `manga-colorization-storage@adept-fountain-349605.iam.gserviceaccount.com`
     has `roles/storage.objectAdmin` on this bucket only.
   - The Manga-Translator-OCR project's bucket (`manga-ocr-translation`) is **not** this
@@ -145,7 +145,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 ```
 
 - **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
-  `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui_render.py`,
+  `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
   `test_deploy_space.py`. Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
@@ -175,11 +175,11 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 ## UI notes
 
 - Live job and stats HTML render into hidden `gr.HTML` blocks (`#mc-jobs-src`,
-  `#mc-stats-src`). Page JS in `ui_assets.HEAD` patches the visible views in place, keyed by
+  `#mc-stats-src`). Page JS in `ui/assets.py:HEAD` patches the visible views in place, keyed by
   `data-key`, every 250 ms.
 - Don't render live content straight into a visible `gr.HTML`: Gradio replaces its innerHTML,
   which restarts animations and looks like a page reload.
-- Buttons inside the HTML use `data-job-action="<action>:<id>"`, handled by `app.job_action`.
+- Buttons inside the HTML use `data-job-action="<action>:<id>"`, handled by `Handlers.job_action` (`main/ui/handlers.py`).
 - The library listing is cached for 60 s to save GCS class A ops; storage usage is cached for
   10 min.
 
