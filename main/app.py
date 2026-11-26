@@ -430,7 +430,8 @@ def build_ui() -> gr.Blocks:
             with gr.Row(elem_classes="mc-header", equal_height=True):
                 gr.HTML(BRAND)
                 logout_btn = gr.Button("Log out", size="sm", variant="secondary", scale=0, min_width=90)
-            stats = gr.HTML()
+            stats = gr.HTML(elem_id="mc-stats-src", elem_classes="mc-hidden")
+            gr.HTML('<div id="mc-stats-view"></div>')  # patched in place from the hidden copy
             with gr.Row(equal_height=False):
                 with gr.Column(scale=4, elem_classes="mc-panel"):
                     gr.HTML(
@@ -469,7 +470,8 @@ def build_ui() -> gr.Blocks:
                     )
                 with gr.Column(scale=6, elem_classes="mc-panel"):
                     gr.HTML("<h2 class='mc-panel-title'>Archives</h2>")
-                    jobs_html = gr.HTML()
+                    jobs_html = gr.HTML(elem_id="mc-jobs-src", elem_classes="mc-hidden")
+                    gr.HTML('<div id="mc-jobs-view"></div>')  # see ui_assets.HEAD
 
             with gr.Column(visible=False, elem_classes="mc-panel") as preview_view:
                 with gr.Row(equal_height=False, elem_classes="mc-preview-head"):
