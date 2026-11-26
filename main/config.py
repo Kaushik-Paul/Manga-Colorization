@@ -47,6 +47,14 @@ class Settings:
     gpu_seconds_per_reference: float = _float("GPU_SECONDS_PER_REFERENCE", 0.75)
     gpu_max_duration: int = _int("GPU_MAX_DURATION", 120)
 
+    # Storage: GCS when credentials are set (Space secrets), else a local folder for development.
+    gcp_credentials_b64: str = field(
+        default_factory=lambda: os.environ.get("GCP_SERVICE_ACCOUNT_BASE64", ""), repr=False
+    )
+    gcp_bucket: str = os.environ.get("GCP_BUCKET_NAME", "")
+    storage_prefix: str = os.environ.get("STORAGE_PREFIX", "colorization")
+    local_storage: str = os.environ.get("LOCAL_STORAGE_DIR", "output/storage")
+
     # Input limits
     max_reference_images: int = _int("MAX_REFERENCE_IMAGES", 64)
     max_image_pixels: int = _int("MAX_IMAGE_PIXELS", 40_000_000)
