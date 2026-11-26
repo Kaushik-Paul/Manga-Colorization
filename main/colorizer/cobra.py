@@ -275,19 +275,26 @@ class CobraColorizer:
         patches = [p.convert("RGB") for p in patches]
         return patches, self._embed(patches)
 
-    def _retrieve(self, page: Image.Image, ref_patches, ref_emb, resolution, top_k: int):
+    def _retrieve(self, page: Image.Image, pools: list[tuple[str, list, torch.Tensor, int]], resolution):
+        """pools: (name, patches, embeddings, top_k). Per quadrant, each pool contributes its
+        own top-k, series references first, so a generic library can add color variety
+        without crowding out the series' character references."""
         w, h = resolution
         query_patches = process_image_Q_varres(page.resize((w, h)), w, h)  # 2x2 overlapping 3/4 crops
-        sims = F.cosine_similarity(self._embed(query_patches).unsqueeze(1), ref_emb.unsqueeze(0), dim=-1)
-        order = torch.argsort(sims, descending=True, dim=1)
-        k = min(top_k, len(ref_patches))
-        # Upstream fills 4 slots (one per quadrant) from the first 4 query crops.
-        cond_refs = [
-            [ref_patches[j].resize((w // 2, h // 2)).convert("RGB") for j in order[i, :k].tolist()]
-            for i in range(4)
-        ]
-        best = sims.max(dim=1).values[:4].tolist()
-        return cond_refs, {"top_similarity_per_quadrant": [round(s, 4) for s in best]}
+        query_emb = self._embed(query_patches)
+        cond_refs: list[list[Image.Image]] = [[] for _ in range(4)]  # upstream: first 4 query crops
+        info: dict = {}
+        for name, patches, emb, top_k in pools:
+            k = min(top_k, len(patches))
+            if k <= 0:
+                continue
+            sims = F.cosine_similarity(query_emb.unsqueeze(1), emb.unsqueeze(0), dim=-1)
+            order = torch.argsort(sims, descending=True, dim=1)
+            for i in range(4):
+                cond_refs[i] += [patches[j].resize((w // 2, h // 2)).convert("RGB") for j in order[i, :k].tolist()]
+            key = "top_similarity_per_quadrant" if name == "series" else f"{name}_top_similarity_per_quadrant"
+            info[key] = [round(s, 4) for s in sims.max(dim=1).values[:4].tolist()]
+        return cond_refs, info
 
     # ---- diffusion + guided super-resolution (upstream: second half of colorize_image) ----
 
@@ -328,13 +335,16 @@ class CobraColorizer:
         pages: list[Image.Image],
         references: list[Image.Image],
         params: ColorizeParams,
+        library: list[Image.Image] | None = None,
     ) -> list[PageResult]:
         if params.style not in self.styles:
             raise ValueError(f"Style {params.style!r} not loaded; available: {list(self.styles)}")
         if not references:
             raise ValueError("Cobra needs at least one colored reference image.")
         models = self.styles[params.style]
+        use_library = bool(library) and params.library_top_k > 0
         index_cache: dict[tuple[int, int], tuple] = {}
+        library_cache: dict[tuple[int, int], tuple] = {}
         results: list[PageResult] = []
         sync = torch.cuda.synchronize if DEVICE == "cuda" else (lambda: None)
 
@@ -350,6 +360,14 @@ class CobraColorizer:
                 sync()
                 timings["reference_index"] = time.perf_counter() - t
             ref_patches, ref_emb = index_cache[resolution]
+            pools = [("series", ref_patches, ref_emb, params.top_k)]
+            if use_library:
+                t = time.perf_counter()
+                if resolution not in library_cache:
+                    library_cache[resolution] = self._reference_index(library, resolution)
+                    sync()
+                    timings["library_index"] = time.perf_counter() - t
+                pools.append(("library", *library_cache[resolution], params.library_top_k))
 
             t = time.perf_counter()
             sketch = self._sketch(page, params.style, resolution)
@@ -357,7 +375,7 @@ class CobraColorizer:
             timings["line_extraction"] = time.perf_counter() - t
 
             t = time.perf_counter()
-            cond_refs, retrieval_info = self._retrieve(page, ref_patches, ref_emb, resolution, params.top_k)
+            cond_refs, retrieval_info = self._retrieve(page, pools, resolution)
             sync()
             timings["retrieval"] = time.perf_counter() - t
 
@@ -381,6 +399,7 @@ class CobraColorizer:
                         "output_size": list(image.size),
                         "input_size": list(page.size),
                         "reference_patches": len(ref_patches),
+                        "library_patches": len(library_cache[resolution][0]) if use_library else 0,
                         **retrieval_info,
                     },
                 )
