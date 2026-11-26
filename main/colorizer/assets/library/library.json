@@ -1,0 +1,306 @@
+{
+  "scenes": {
+    "model": "black-forest-labs/FLUX.2-klein-4B",
+    "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+    "size": [
+      832,
+      1216
+    ],
+    "steps": 4,
+    "gpu_function_seconds": 59.2,
+    "images": [
+      {
+        "file": "000_cozy_bedroom_with_wooden_floor_pastel_be.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, cozy bedroom with wooden floor, pastel bedsheets and a warm desk lamp, background art, empty scene, no people, no characters, no text",
+        "seed": 1000
+      },
+      {
+        "file": "001_modern_apartment_living_room_with_a_teal.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, modern apartment living room with a teal sofa, plants and large windows, background art, empty scene, no people, no characters, no text",
+        "seed": 1001
+      },
+      {
+        "file": "002_traditional_japanese_tatami_room_with_sl.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, traditional Japanese tatami room with sliding shoji doors and a low table, background art, empty scene, no people, no characters, no text",
+        "seed": 1002
+      },
+      {
+        "file": "003_bright_kitchen_with_white_cabinets_orang.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, bright kitchen with white cabinets, orange tiles and fruit on the counter, background art, empty scene, no people, no characters, no text",
+        "seed": 1003
+      },
+      {
+        "file": "004_bathroom_with_blue_mosaic_tiles_a_bathtu.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, bathroom with blue mosaic tiles, a bathtub and fluffy towels, background art, empty scene, no people, no characters, no text",
+        "seed": 1004
+      },
+      {
+        "file": "005_elegant_hotel_room_with_a_large_bed_beig.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, elegant hotel room with a large bed, beige walls and city lights outside, background art, empty scene, no people, no characters, no text",
+        "seed": 1005
+      },
+      {
+        "file": "006_office_with_desks_computers_gray_carpet_.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, office with desks, computers, gray carpet and potted plants, background art, empty scene, no people, no characters, no text",
+        "seed": 1006
+      },
+      {
+        "file": "007_school_classroom_with_green_chalkboard_w.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, school classroom with green chalkboard, wooden desks and afternoon sun, background art, empty scene, no people, no characters, no text",
+        "seed": 1007
+      },
+      {
+        "file": "008_school_hallway_with_lockers_and_windows_.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, school hallway with lockers and windows on one side, background art, empty scene, no people, no characters, no text",
+        "seed": 1008
+      },
+      {
+        "file": "009_library_with_tall_bookshelves_full_of_co.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, library with tall bookshelves full of colorful books, background art, empty scene, no people, no characters, no text",
+        "seed": 1009
+      },
+      {
+        "file": "010_cafe_interior_with_brick_walls_wooden_ta.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, cafe interior with brick walls, wooden tables and hanging lamps, background art, empty scene, no people, no characters, no text",
+        "seed": 1010
+      },
+      {
+        "file": "011_izakaya_restaurant_at_night_with_red_lan.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, izakaya restaurant at night with red lanterns and a wooden counter, background art, empty scene, no people, no characters, no text",
+        "seed": 1011
+      },
+      {
+        "file": "012_convenience_store_aisle_with_colorful_sh.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, convenience store aisle with colorful shelves at night, background art, empty scene, no people, no characters, no text",
+        "seed": 1012
+      },
+      {
+        "file": "013_commuter_train_interior_with_green_seats.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, commuter train interior with green seats and hanging straps, background art, empty scene, no people, no characters, no text",
+        "seed": 1013
+      },
+      {
+        "file": "014_dim_bar_at_night_with_purple_and_blue_ne.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, dim bar at night with purple and blue neon lights, background art, empty scene, no people, no characters, no text",
+        "seed": 1014
+      },
+      {
+        "file": "015_hospital_room_with_a_white_bed_light_gre.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, hospital room with a white bed, light green curtains and a window, background art, empty scene, no people, no characters, no text",
+        "seed": 1015
+      },
+      {
+        "file": "016_gym_with_exercise_machines_and_red_mats.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, gym with exercise machines and red mats, background art, empty scene, no people, no characters, no text",
+        "seed": 1016
+      },
+      {
+        "file": "017_indoor_hot_spring_bath_with_stone_tiles_.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, indoor hot spring bath with stone tiles and steam, background art, empty scene, no people, no characters, no text",
+        "seed": 1017
+      },
+      {
+        "file": "018_clothing_boutique_with_racks_of_colorful.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, clothing boutique with racks of colorful dresses, background art, empty scene, no people, no characters, no text",
+        "seed": 1018
+      },
+      {
+        "file": "019_apartment_entrance_hallway_with_a_shoe_r.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, apartment entrance hallway with a shoe rack and a wooden door, background art, empty scene, no people, no characters, no text",
+        "seed": 1019
+      },
+      {
+        "file": "020_busy_city_street_in_daytime_with_shops_s.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, busy city street in daytime with shops, signs and blue sky, background art, empty scene, no people, no characters, no text",
+        "seed": 1020
+      },
+      {
+        "file": "021_city_street_at_night_with_neon_signs_ref.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, city street at night with neon signs reflecting on wet asphalt, background art, empty scene, no people, no characters, no text",
+        "seed": 1021
+      },
+      {
+        "file": "022_quiet_residential_street_with_houses_pow.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, quiet residential street with houses, power lines and a clear sky, background art, empty scene, no people, no characters, no text",
+        "seed": 1022
+      },
+      {
+        "file": "023_park_with_blooming_pink_cherry_blossom_t.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, park with blooming pink cherry blossom trees and a bench, background art, empty scene, no people, no characters, no text",
+        "seed": 1023
+      },
+      {
+        "file": "024_tropical_beach_in_summer_with_turquoise_.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, tropical beach in summer with turquoise water and white sand, background art, empty scene, no people, no characters, no text",
+        "seed": 1024
+      },
+      {
+        "file": "025_lush_green_mountain_forest_with_sunlight.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, lush green mountain forest with sunlight through the trees, background art, empty scene, no people, no characters, no text",
+        "seed": 1025
+      },
+      {
+        "file": "026_rainy_town_street_with_umbrellas_stand_a.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, rainy town street with umbrellas stand and gray clouds, background art, empty scene, no people, no characters, no text",
+        "seed": 1026
+      },
+      {
+        "file": "027_snowy_town_at_dusk_with_warm_glowing_win.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, snowy town at dusk with warm glowing windows, background art, empty scene, no people, no characters, no text",
+        "seed": 1027
+      },
+      {
+        "file": "028_orange_and_purple_sunset_sky_over_city_r.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, orange and purple sunset sky over city rooftops, background art, empty scene, no people, no characters, no text",
+        "seed": 1028
+      },
+      {
+        "file": "029_starry_night_sky_with_a_full_moon_over_a.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, starry night sky with a full moon over a hill, background art, empty scene, no people, no characters, no text",
+        "seed": 1029
+      },
+      {
+        "file": "030_school_rooftop_with_a_chain_link_fence_a.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, school rooftop with a chain-link fence and a blue summer sky, background art, empty scene, no people, no characters, no text",
+        "seed": 1030
+      },
+      {
+        "file": "031_train_station_platform_in_the_evening_wi.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, train station platform in the evening with yellow lines, background art, empty scene, no people, no characters, no text",
+        "seed": 1031
+      },
+      {
+        "file": "032_shinto_shrine_with_a_red_torii_gate_and_.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, Shinto shrine with a red torii gate and stone lanterns, background art, empty scene, no people, no characters, no text",
+        "seed": 1032
+      },
+      {
+        "file": "033_countryside_rice_fields_with_green_hills.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, countryside rice fields with green hills and a farmhouse, background art, empty scene, no people, no characters, no text",
+        "seed": 1033
+      },
+      {
+        "file": "034_river_bank_with_grass_a_bridge_and_golde.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, river bank with grass, a bridge and golden afternoon light, background art, empty scene, no people, no characters, no text",
+        "seed": 1034
+      },
+      {
+        "file": "035_amusement_park_with_a_ferris_wheel_and_c.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, amusement park with a ferris wheel and colorful lights at night, background art, empty scene, no people, no characters, no text",
+        "seed": 1035
+      },
+      {
+        "file": "036_outdoor_swimming_pool_with_blue_water_an.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, outdoor swimming pool with blue water and lounge chairs, background art, empty scene, no people, no characters, no text",
+        "seed": 1036
+      },
+      {
+        "file": "037_flower_garden_with_roses_tulips_and_a_wh.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, flower garden with roses, tulips and a white fence, background art, empty scene, no people, no characters, no text",
+        "seed": 1037
+      },
+      {
+        "file": "038_apartment_balcony_overlooking_the_city_a.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, apartment balcony overlooking the city at twilight, background art, empty scene, no people, no characters, no text",
+        "seed": 1038
+      },
+      {
+        "file": "039_autumn_park_path_covered_with_red_and_or.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, autumn park path covered with red and orange maple leaves, background art, empty scene, no people, no characters, no text",
+        "seed": 1039
+      }
+    ]
+  },
+  "people": {
+    "model": "black-forest-labs/FLUX.2-klein-4B",
+    "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+    "size": [
+      832,
+      1216
+    ],
+    "steps": 4,
+    "gpu_function_seconds": 23.3,
+    "images": [
+      {
+        "file": "000_young_woman_with_long_black_hair_red_blo.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young woman with long black hair, red blouse and navy skirt, single character, full body, simple light background, no text",
+        "seed": 1000
+      },
+      {
+        "file": "001_young_woman_with_short_brown_bob_hair_ye.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young woman with short brown bob hair, yellow sweater and jeans, single character, full body, simple light background, no text",
+        "seed": 1001
+      },
+      {
+        "file": "002_young_woman_with_long_blonde_hair_light_.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young woman with long blonde hair, light blue summer dress, single character, full body, simple light background, no text",
+        "seed": 1002
+      },
+      {
+        "file": "003_young_woman_with_pink_twin_tails_white_a.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young woman with pink twin tails, white and purple school uniform, single character, full body, simple light background, no text",
+        "seed": 1003
+      },
+      {
+        "file": "004_woman_with_wavy_auburn_hair_green_cardig.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, woman with wavy auburn hair, green cardigan and beige pants, single character, full body, simple light background, no text",
+        "seed": 1004
+      },
+      {
+        "file": "005_woman_with_dark_ponytail_gray_office_sui.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, woman with dark ponytail, gray office suit and white shirt, single character, full body, simple light background, no text",
+        "seed": 1005
+      },
+      {
+        "file": "006_young_woman_with_silver_hair_black_hoodi.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young woman with silver hair, black hoodie and red sneakers, single character, full body, simple light background, no text",
+        "seed": 1006
+      },
+      {
+        "file": "007_woman_with_chestnut_hair_in_a_bun_floral.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, woman with chestnut hair in a bun, floral apron over an orange dress, single character, full body, simple light background, no text",
+        "seed": 1007
+      },
+      {
+        "file": "008_young_man_with_short_black_hair_white_t_.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young man with short black hair, white t-shirt and blue jacket, single character, full body, simple light background, no text",
+        "seed": 1008
+      },
+      {
+        "file": "009_young_man_with_messy_brown_hair_green_ho.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young man with messy brown hair, green hoodie and khaki pants, single character, full body, simple light background, no text",
+        "seed": 1009
+      },
+      {
+        "file": "010_man_with_short_gray_hair_and_beard_dark_.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, man with short gray hair and beard, dark blue business suit and red tie, single character, full body, simple light background, no text",
+        "seed": 1010
+      },
+      {
+        "file": "011_young_man_with_blond_hair_black_school_g.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young man with blond hair, black school gakuran uniform, single character, full body, simple light background, no text",
+        "seed": 1011
+      },
+      {
+        "file": "012_man_with_black_slicked_hair_brown_leathe.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, man with black slicked hair, brown leather jacket and jeans, single character, full body, simple light background, no text",
+        "seed": 1012
+      },
+      {
+        "file": "013_middle_aged_man_with_glasses_beige_sweat.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, middle-aged man with glasses, beige sweater and brown trousers, single character, full body, simple light background, no text",
+        "seed": 1013
+      },
+      {
+        "file": "014_young_man_with_dark_blue_hair_purple_yuk.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, young man with dark blue hair, purple yukata, single character, full body, simple light background, no text",
+        "seed": 1014
+      },
+      {
+        "file": "015_woman_with_long_red_hair_emerald_green_e.jpg",
+        "prompt": "full-color anime illustration in the style of a colored manga page, clean ink line art, cel shading, rich varied colors, detailed, woman with long red hair, emerald green evening dress, single character, full body, simple light background, no text",
+        "seed": 1015
+      }
+    ]
+  }
+}

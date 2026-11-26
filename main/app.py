@@ -106,8 +106,6 @@ def colorize_pages(
     refs = _open(reference_files)
     if not pages:
         raise gr.Error("Upload at least one page.")
-    if not refs:
-        raise gr.Error("Upload at least one colored reference image.")
     if len(pages) > settings.max_pages_per_call:
         raise gr.Error(f"At most {settings.max_pages_per_call} pages per call (MAX_PAGES_PER_CALL).")
     if len(refs) > settings.max_reference_images:
@@ -120,6 +118,8 @@ def colorize_pages(
     unknown = sorted(set(library_sets) - set(LIBRARY))
     if unknown:
         raise gr.Error(f"Unknown library sets {unknown}; available: {sorted(LIBRARY)}.")
+    if not refs and not (library_sets and int(library_top_k) > 0):
+        raise gr.Error("Upload at least one colored reference image, or enable the color library.")
     params = ColorizeParams(
         style=style, steps=int(steps), top_k=int(top_k), seed=int(seed), library_top_k=int(library_top_k)
     )

@@ -72,7 +72,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--space", default=os.environ.get("HF_SPACE_ID"), help="e.g. user/manga-colorization-probe")
     parser.add_argument("--pages", nargs="+", type=Path, required=True, help="page files or folders (natural order)")
-    parser.add_argument("--refs", nargs="+", type=Path, required=True, help="colored reference files or folders")
+    parser.add_argument("--refs", nargs="*", type=Path, default=[], help="colored reference files or folders")
     parser.add_argument("--limit", type=int, default=4, help="max pages to send (default 4, to protect quota)")
     parser.add_argument("--chunk-size", type=int, default=4, help="pages per GPU call")
     parser.add_argument("--style", default="shadow", choices=["shadow", "line"])
@@ -98,8 +98,8 @@ def main() -> None:
 
     pages = collect_images(args.pages)[: args.limit]
     refs = collect_images(args.refs)
-    if not pages or not refs:
-        raise SystemExit(f"Found {len(pages)} pages and {len(refs)} references; need at least one of each.")
+    if not pages or not (refs or (args.library_top_k and args.library_sets)):
+        raise SystemExit(f"Found {len(pages)} pages and {len(refs)} references; need pages and refs or the library.")
 
     out = args.out or Path("output/benchmarks") / datetime.now().strftime("%Y%m%d-%H%M%S")
     (out / "colored").mkdir(parents=True, exist_ok=True)
