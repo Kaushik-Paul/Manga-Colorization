@@ -339,10 +339,10 @@ class CobraColorizer:
     ) -> list[PageResult]:
         if params.style not in self.styles:
             raise ValueError(f"Style {params.style!r} not loaded; available: {list(self.styles)}")
-        if not references:
-            raise ValueError("Cobra needs at least one colored reference image.")
-        models = self.styles[params.style]
         use_library = bool(library) and params.library_top_k > 0
+        if not references and not use_library:
+            raise ValueError("Cobra needs colored reference images, or the color library enabled.")
+        models = self.styles[params.style]
         index_cache: dict[tuple[int, int], tuple] = {}
         library_cache: dict[tuple[int, int], tuple] = {}
         results: list[PageResult] = []
@@ -355,12 +355,13 @@ class CobraColorizer:
             resolution = closest_resolution(page)
 
             t = time.perf_counter()
-            if resolution not in index_cache:
+            if references and resolution not in index_cache:
                 index_cache[resolution] = self._reference_index(references, resolution)
                 sync()
                 timings["reference_index"] = time.perf_counter() - t
-            ref_patches, ref_emb = index_cache[resolution]
-            pools = [("series", ref_patches, ref_emb, params.top_k)]
+            # No series references (archive without color pages): the library alone sets the palette.
+            ref_patches, ref_emb = index_cache.get(resolution, ([], None))
+            pools = [("series", ref_patches, ref_emb, params.top_k)] if references else []
             if use_library:
                 t = time.perf_counter()
                 if resolution not in library_cache:
