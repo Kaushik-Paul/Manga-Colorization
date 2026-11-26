@@ -68,7 +68,11 @@ SERIES_SAFE_SETS = ("scenes",)  # with series refs, never let generic characters
 
 
 def _gpu_duration(pages, references, params, library_sets=(), library_embs=None) -> int:
-    estimate = settings.gpu_base_seconds + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
+    estimate = (
+        settings.gpu_base_seconds
+        + len(references) * settings.gpu_seconds_per_reference
+        + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
+    )
     if params.background_pass:
         estimate *= 2
     uses_library = params.library_top_k > 0 or params.background_pass
