@@ -18,7 +18,7 @@
 5. The Hugging Face model repository currently lists **approximately 12.8 GB** of files, excluding any separately downloaded base models and temporary cache overhead. Restrict downloads to required variants, verify disk/RAM/VRAM totals and avoid simultaneous model loads where possible.
 6. The official repository license is **Academic Software Licence**, restricted to **academic non-commercial** use; its terms are stricter than simply 'free for personal use'. Review the actual license: https://github.com/TencentARC/ColorFlow/blob/main/LICENSE . The model repository's summary metadata may differ from the embedded license; use the authoritative license files and seek permission if intended use is not permitted. Also check base-model, generated-artwork, and dataset licenses. **This is a release blocker, not a footnote.**
 7. A public GitHub issue reports one inference lasting ~550 seconds on an RTX 4090. This is anecdotal and not representative of current ZeroGPU performance; it does establish that throughput needs serious investigation: https://github.com/TencentARC/ColorFlow/issues/8 .
-8. Persistent Space state requires attached storage, not ephemeral disk: https://huggingface.co/docs/hub/spaces-storage . Use an HF Storage Bucket (or another authorized persistent volume) for series references, manifests and checkpointed outputs.
+8. Space disk is ephemeral. **Zero-spend rule (2026-11-26):** paid persistent storage and Storage Buckets are not allowed. Persist series references, manifests, checkpoints and finished archives in a **private HF dataset repo** (included in PRO private storage), written via `huggingface_hub` from the Space's CPU side.
 9. Current ZeroGPU only supports a **Gradio SDK Space**; do not select a Docker Space for the ZeroGPU target. GPU functions need `@spaces.GPU`; the actual CUDA work executes inside the GPU boundary. ZeroGPU has per-call runtime constraints, queueing, version and process-isolation quirks. A 200-page job must be split into **bounded, resumable work units**; don't wrap 200 pages in one GPU call.
 
 ## 2. Product scope / user stories
@@ -32,7 +32,7 @@
 - Asynchronous job states, real progress, interrupt/retry/resume, bounded GPU units, checkpoints, download links and an error manifest.
 - ZIP output contains one result per successful source page; never silently drop pages. Any incomplete job is clearly labeled and lists failures.
 - Access control: private deployment, no public file listing or cross-user reference leakage. Avoid logging manga images, credentials or sensitive raw file names.
-- Cost guard: configurable daily GPU budget and preflight estimation, with **no unapproved prepaid-credit use**.
+- Cost guard: configurable daily GPU budget and preflight estimation. **Hard rule: $0 spend beyond HF PRO.** Stop before the daily quota is exhausted; never consume prepaid credits.
 
 ### Should-have (after feasibility passes)
 - Panel/crop-aware candidate retrieval; multiple approved references per character, outfit and lighting context.
@@ -82,7 +82,7 @@ Color consistency and image integrity QA → checkpoint each page / bounded GPU 
    ▼
 Manifest + ZIP/CBZ packager → private download, retriable failed pages
 
-Persistent bucket: profiles, reference images, checkpoints, job manifests, finished artifacts
+Private HF dataset repo: profiles, reference images, checkpoints, job manifests, finished artifacts
 Temporary disk: staging uploads; deterministic cleanup after completion/expiry
 ```
 
@@ -98,7 +98,7 @@ src/models/colorflow.py # ColorFlow integration behind interface
 src/identity.py         # series/character/outfit profiles, retrieval and abstention
 src/qa.py               # color identity QA + text/line fidelity checks
 src/jobs.py             # state machine, chunk/checkpoint/resume/cancel
-src/storage.py          # atomic manifests, private persistent bucket
+src/storage.py          # atomic manifests, private HF dataset repo
 src/metrics.py          # GPU runtime/quota, quality, tracing
 scripts/benchmark.py    # record actual time/VRAM, warm/cold variants
 tests/{unit,integration,quality,security,load}/
@@ -217,7 +217,7 @@ Each suite below contains **six high-value tests**. Agents should turn every cas
 | E1 | ZIP contains `../../secrets.txt` | Entry rejected; cannot escape staging directory (ZIP-slip prevented) |
 | E2 | Malicious compression ratio / extreme pixel dimensions | Ingestion rejected via configured decompression, size and pixel limits |
 | E3 | Unauthenticated attempt to access a finished archive | Access denied; output URL not public by default |
-| E4 | Restart Space after saving character references | Profiles, images and job manifest reload from persistent volume |
+| E4 | Restart Space after saving character references | Profiles, images and job manifest reload from the private dataset repo |
 | E5 | One user/series tries to access another's profiles | Isolated or denied; no cross-series mixing |
 | E6 | Archive logs/cleanup after expiration | Secrets and raw content absent from logs; temporary files cleaned; persistent retention policy respected |
 
@@ -283,7 +283,7 @@ Evaluation details:
 - Deliver tests B1–B6 and C1–C6.
 
 **Agent 3 — Batch pipeline & persistence**  
-- Build safe ZIP/CBZ ingestion, natural ordering, per-page output manifest, job state machine, atomic checkpoints and restart/resume, private bucket storage.
+- Build safe ZIP/CBZ ingestion, natural ordering, per-page output manifest, job state machine, atomic checkpoints and restart/resume, private dataset-repo storage.
 - Deliver tests A1–A6, D1–D6 and E1/E2/E4/E6.
 
 **Agent 4 — Hugging Face Gradio UI & privacy**  
@@ -309,9 +309,9 @@ A production-ready result must include:
 - [ ] Zero unreviewed critical visual errors in the acceptance sample.
 - [ ] Deterministic archive names, manifest hashes, versioned profiles and checkpoint/resume verified.
 - [ ] Real charged GPU time, queue time, throughput and paid-credit projection documented.
-- [ ] Budget guard prevents any unapproved prepaid-credit usage.
+- [ ] Budget guard prevents any prepaid-credit usage ($0 beyond PRO).
 - [ ] Security, storage retention and private downloads tested.
-- [ ] README includes run/setup commands, environment settings, HF Space configuration, bucket mount and a troubleshooting/rollback guide.
+- [ ] README includes run/setup commands, environment settings, HF Space configuration, dataset-repo storage setup and a troubleshooting/rollback guide.
 
 **If any item is not satisfied:** Ship a clearly named `RESEARCH_PROTOTYPE` with explicit known limitations; do not label it `READY_FOR_200_PAGES_PER_DAY`.
 
