@@ -15,8 +15,10 @@ This document supersedes the model choice in `PLAN.md` (which assumed ColorFlow)
 | Budget per page for 200 pages/day | **≤ 12 s** charged GPU time per page (incl. call overhead) | 2400 s / 200 |
 | Budget per page for 100 pages/day | ≤ 24 s | 2400 s / 100 |
 
-Overage is automatic if the account has credits. Keep the credit balance at $0 until we decide
-to allow overage; the app's own budget guard comes later (PLAN.md §4).
+**Zero-spend rule:** nothing beyond the HF PRO subscription. Overage is billed automatically if the
+account has credits, so keep the credit balance at $0 (calls then fail instead of billing), and the
+app's budget guard must pause jobs before the quota runs out. Persistent data goes in a private
+HF dataset repo, not paid Space storage or Storage Buckets.
 
 ## 2. Options considered
 
