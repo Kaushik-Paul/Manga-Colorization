@@ -28,6 +28,7 @@ for _lib in ("httpx", "httpcore", "PIL", "transformers", "torch", "gradio", "url
 import main.gpu as gpu  # noqa: E402,I001  (imports `spaces` before torch, loads the model)
 
 import hashlib  # noqa: E402
+import html  # noqa: E402
 import io  # noqa: E402
 import math  # noqa: E402
 import os  # noqa: E402
@@ -45,10 +46,12 @@ from main import storage as storage_mod  # noqa: E402
 from main.archive import ArchiveError, page_names, read_page, read_pages  # noqa: E402
 from main.config import settings  # noqa: E402
 from main.gpu_client import DirectGpuClient, SpaceGpuClient  # noqa: E402
-from main.jobs import DONE, RUNNING, WAITING_QUOTA, Budget, Job, JobOptions, JobStore, Worker  # noqa: E402
+from main.jobs import (  # noqa: E402
+    DONE, DOWNLOAD_URL_TTL, RUNNING, WAITING_QUOTA, Budget, Job, JobOptions, JobStore, LibraryItem, Worker,
+)  # fmt: skip
 from main.quota import HubQuota  # noqa: E402
 from main.ui_assets import CSS, HEAD, THEME  # noqa: E402
-from main.ui_render import JobView, human_duration, job_list, status_bar  # noqa: E402
+from main.ui_render import JobView, human_duration, job_list, library_list, status_bar  # noqa: E402
 
 log = logging.getLogger("app")
 
@@ -151,6 +154,45 @@ def _download_url(job: Job) -> str | None:
         with _URL_LOCK:
             _URLS[job.id] = (url, time.time() + 12 * 3600)
     return url
+
+
+def _signed(key: str, name: str) -> str | None:
+    """Signed download URL for any stored object (Library tab), cached like `_download_url`."""
+    with _URL_LOCK:
+        cached = _URLS.get(key)
+        if cached and cached[1] - time.time() > 3600:
+            return cached[0]
+    try:
+        url = STORAGE.download_url(key, name, DOWNLOAD_URL_TTL)
+    except Exception:
+        log.exception("Could not sign a download URL for %s", key)
+        return None
+    with _URL_LOCK:
+        _URLS[key] = (url, time.time() + 12 * 3600)
+    return url
+
+
+_LIBRARY: dict[str, tuple[float, list[LibraryItem]]] = {}
+LIBRARY_CACHE_SECONDS = 60  # one bucket listing per minute at most (GCS class A ops are metered)
+
+
+def _library_items(force: bool = False) -> list[LibraryItem]:
+    cached = _LIBRARY.get("items")
+    if force or cached is None or time.time() - cached[0] > LIBRARY_CACHE_SECONDS:
+        cached = (time.time(), STORE.library())
+        _LIBRARY["items"] = cached
+    return cached[1]
+
+
+def render_library(token: str | None):
+    if not _authed(token):
+        return gr.skip()
+    try:
+        items = _library_items()
+    except Exception as exc:
+        log.exception("Could not list the bucket")
+        return f"<p class='mc-panel-sub'>Couldn't list the bucket: {html.escape(str(exc))}</p>"
+    return library_list(items, {i.key: _signed(i.key, i.name) for i in items})
 
 
 def _eta(job: Job) -> float | None:
@@ -319,6 +361,20 @@ def job_action(command: str, token: str | None, selected: str | None):
         action, job_id, _ = (command or "").split(":", 2)
     except ValueError:
         return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
+    if action == "library":  # refresh button on the Library tab
+        _LIBRARY.clear()
+        return selected, gr.skip(), gr.skip(), gr.skip(), gr.skip()
+    if action == "libdel":  # Library tab: the job and its files, or orphaned files
+        stored = next((i for i in _library_items() if i.job_id == job_id), None)
+        try:
+            STORE.delete_stored(job_id)
+        except ValueError as exc:
+            raise gr.Error(str(exc)) from exc
+        _LIBRARY.clear()
+        gr.Info(f"Deleted {stored.name if stored else job_id}")
+        if selected == job_id:
+            return None, gr.update(visible=False), [], None, ""
+        return selected, gr.skip(), gr.skip(), gr.skip(), gr.skip()
     if action == "quota":  # refresh button on the quota pill
         if QUOTA.refresh() is None:
             gr.Warning("Couldn't read the GPU quota from Hugging Face right now.")
@@ -338,6 +394,7 @@ def job_action(command: str, token: str | None, selected: str | None):
             STORE.delete(job_id)
         except ValueError as exc:
             raise gr.Error(str(exc)) from exc
+        _LIBRARY.clear()
         gr.Info(f"Deleted {job.name}")
         if selected == job_id:
             return None, gr.update(visible=False), [], None, ""
@@ -443,57 +500,64 @@ def build_ui() -> gr.Blocks:
                 logout_btn = gr.Button("Log out", size="sm", variant="secondary", scale=0, min_width=90)
             stats = gr.HTML(elem_id="mc-stats-src", elem_classes="mc-hidden")
             gr.HTML('<div id="mc-stats-view"></div>')  # patched in place from the hidden copy
-            with gr.Row(equal_height=False):
-                with gr.Column(scale=4, elem_classes="mc-panel"):
-                    gr.HTML(
-                        "<h2 class='mc-panel-title'>New archive</h2><p class='mc-panel-sub'>"
-                        "ZIP or CBZ, one or several. Pages that are already colored (like the cover) guide "
-                        "the colors and stay unchanged.</p>"
-                    )
-                    uploads = _keep_original_name(
-                        gr.File(
-                            label="Archives",
-                            file_count="multiple",
-                            file_types=[".zip", ".cbz"],
-                            type="filepath",
-                            elem_classes="mc-upload",
-                        )
-                    )
-                    upload_info = gr.Markdown(visible=False, elem_classes="mc-note")
-                    with gr.Accordion("Options", open=False):
-                        preset = gr.Radio(
-                            list(PRESET_LABELS), value="Subtle", label="Color boost",
-                            info="Richer, deeper colors after colorizing (no extra GPU time)",
-                        )  # fmt: skip
-                        variety = gr.Checkbox(
-                            value=True, label="Background variety",
-                            info="Borrow colors from a generic scene library so backgrounds aren't all alike",
-                        )  # fmt: skip
-                        chain = gr.Checkbox(
-                            value=False, label="Carry colors from page to page (experimental)",
-                            info="Uses recent pages as extra references; about 13% more GPU time",
-                        )  # fmt: skip
-                    start_btn = gr.Button("Start colorizing", variant="primary", size="lg")
-                    gr.Markdown(
-                        "Jobs run on the server: close the tab whenever you like and check back from "
-                        "any device. Files are kept for 30 days.",
-                        elem_classes="mc-note",
-                    )
-                with gr.Column(scale=6, elem_classes="mc-panel"):
-                    gr.HTML("<h2 class='mc-panel-title'>Archives</h2>")
-                    jobs_html = gr.HTML(elem_id="mc-jobs-src", elem_classes="mc-hidden")
-                    gr.HTML('<div id="mc-jobs-view"></div>')  # see ui_assets.HEAD
+            with gr.Tabs(elem_classes="mc-tabs"):
+                with gr.Tab("Colorize"):
+                    with gr.Row(equal_height=False):
+                        with gr.Column(scale=4, elem_classes="mc-panel"):
+                            gr.HTML(
+                                "<h2 class='mc-panel-title'>New archive</h2><p class='mc-panel-sub'>"
+                                "ZIP or CBZ, one or several. Pages that are already colored (like the cover) guide "
+                                "the colors and stay unchanged.</p>"
+                            )
+                            uploads = _keep_original_name(
+                                gr.File(
+                                    label="Archives",
+                                    file_count="multiple",
+                                    file_types=[".zip", ".cbz"],
+                                    type="filepath",
+                                    elem_classes="mc-upload",
+                                )
+                            )
+                            upload_info = gr.Markdown(visible=False, elem_classes="mc-note")
+                            with gr.Accordion("Options", open=False):
+                                preset = gr.Radio(
+                                    list(PRESET_LABELS), value="Subtle", label="Color boost",
+                                    info="Richer, deeper colors after colorizing (no extra GPU time)",
+                                )  # fmt: skip
+                                variety = gr.Checkbox(
+                                    value=True, label="Background variety",
+                                    info="Borrow colors from a generic scene library so backgrounds aren't all alike",
+                                )  # fmt: skip
+                                chain = gr.Checkbox(
+                                    value=False, label="Carry colors from page to page (experimental)",
+                                    info="Uses recent pages as extra references; about 13% more GPU time",
+                                )  # fmt: skip
+                            start_btn = gr.Button("Start colorizing", variant="primary", size="lg")
+                            gr.Markdown(
+                                "Jobs run on the server: close the tab whenever you like and check back from "
+                                "any device. Files are kept for 30 days.",
+                                elem_classes="mc-note",
+                            )
+                        with gr.Column(scale=6, elem_classes="mc-panel"):
+                            gr.HTML("<h2 class='mc-panel-title'>Archives</h2>")
+                            jobs_html = gr.HTML(elem_id="mc-jobs-src", elem_classes="mc-hidden")
+                            gr.HTML('<div id="mc-jobs-view"></div>')  # see ui_assets.HEAD
 
-            with gr.Column(visible=False, elem_classes="mc-panel") as preview_view:
-                with gr.Row(equal_height=False, elem_classes="mc-preview-head"):
-                    preview_title = gr.HTML()
-                    close_btn = gr.Button("Close", size="sm", variant="secondary", scale=0, min_width=80)
-                with gr.Row(equal_height=False):
-                    gallery = gr.Gallery(
-                        show_label=False, columns=3, height=560, allow_preview=False,
-                        object_fit="contain", scale=3, min_width=280,
-                    )  # fmt: skip
-                    slider = gr.ImageSlider(label="Original / colored", height=560, scale=2, type="pil", min_width=280)
+                    with gr.Column(visible=False, elem_classes="mc-panel") as preview_view:
+                        with gr.Row(equal_height=False, elem_classes="mc-preview-head"):
+                            preview_title = gr.HTML()
+                            close_btn = gr.Button("Close", size="sm", variant="secondary", scale=0, min_width=80)
+                        with gr.Row(equal_height=False):
+                            gallery = gr.Gallery(
+                                show_label=False, columns=3, height=560, allow_preview=False,
+                                object_fit="contain", scale=3, min_width=280,
+                            )  # fmt: skip
+                            slider = gr.ImageSlider(
+                                label="Original / colored", height=560, scale=2, type="pil", min_width=280
+                            )
+                with gr.Tab("Library") as library_tab:
+                    with gr.Column(elem_classes="mc-panel"):
+                        library_html = gr.HTML()
 
             # Job-card buttons (HTML) talk to these through the page script in ui_assets.HEAD.
             action_box = gr.Textbox(elem_id="mc-action", elem_classes="mc-hidden", show_label=False)
@@ -521,7 +585,10 @@ def build_ui() -> gr.Blocks:
             inputs=[action_box, session, selected],
             outputs=[selected, preview_view, gallery, slider, preview_title],
             concurrency_limit=4,
-        ).then(lambda: "", outputs=last_sig).then(refresh, **refresh_io)
+        ).then(lambda: "", outputs=last_sig).then(refresh, **refresh_io).then(
+            render_library, inputs=session, outputs=library_html, show_progress="hidden"
+        )
+        library_tab.select(render_library, inputs=session, outputs=library_html, show_progress="hidden")
         gallery.select(select_page, inputs=[selected, session], outputs=slider)
         close_btn.click(close_preview, outputs=[selected, preview_view, gallery, slider]).then(
             lambda: "", outputs=last_sig

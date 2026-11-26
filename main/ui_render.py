@@ -13,7 +13,18 @@ import html
 import time
 from dataclasses import dataclass
 
-from main.jobs import CANCELLED, DONE, FAILED, PACKAGING, PREPARING, QUEUED, RUNNING, WAITING_QUOTA, Job
+from main.jobs import (
+    CANCELLED,
+    DONE,
+    FAILED,
+    PACKAGING,
+    PREPARING,
+    QUEUED,
+    RUNNING,
+    WAITING_QUOTA,
+    Job,
+    LibraryItem,
+)  # fmt: skip
 from main.quota import QuotaSnapshot
 
 STATUS_LABELS = {
@@ -198,7 +209,7 @@ def quota_pill(quota: QuotaSnapshot, reserve_s: float, now: float | None = None)
     left_min, limit_min = quota.left_s / 60, quota.limit_s / 60
     resets = time.strftime("%H:%M UTC", time.gmtime(quota.resets_at))
     return stat_pill(
-        "GPU quota left today",
+        "GPU left today",
         f"{left_min:.1f} / {limit_min:.0f} min",
         "warn" if quota.left_s < reserve_s + 300 else "",
         f"Your ZeroGPU quota from Hugging Face billing, all Spaces included. Jobs pause "
@@ -234,3 +245,50 @@ def status_bar(
         )
     pills.append(stat_pill("Worker", worker_state, "live" if worker_state.startswith("Colorizing") else ""))
     return '<div class="mc-stats">' + "".join(pills) + "</div>"
+
+
+RETENTION_DAYS = 30  # bucket lifecycle rule: objects are deleted 30 days after upload
+
+
+def library_list(items: list[LibraryItem], urls: dict[str, str | None], now: float | None = None) -> str:
+    """Colored archives currently in the bucket (`JobStore.library`)."""
+    now = now or time.time()
+    total = sum(i.size for i in items)
+    head = (
+        '<div class="mc-lib-head"><div><h2 class="mc-panel-title">In the bucket</h2>'
+        f'<p class="mc-panel-sub">{len(items)} colored archive{"" if len(items) == 1 else "s"} · '
+        f"{human_bytes(total)} · each is deleted automatically {RETENTION_DAYS} days after it was made</p></div>"
+        '<button type="button" class="mc-icon-btn" data-job-action="library:-" title="Refresh" '
+        'aria-label="Refresh">↻</button></div>'
+    )
+    if not items:
+        empty = "<p><strong>Nothing here yet.</strong></p><p>Finished archives appear here.</p>"
+        return head + f'<div class="mc-empty">{empty}</div>'
+    rows = []
+    for item in items:
+        days_left = max(0, RETENTION_DAYS - int((now - item.created) // 86400))
+        meta = [human_bytes(item.size), f"made {relative_time(item.created, now)}", f"auto-deletes in {days_left} d"]
+        if item.job_status is None:
+            meta.append("job record gone")
+        url = urls.get(item.key)
+        download = (
+            f'<a class="mc-btn mc-btn-primary" href="{html.escape(url)}" rel="noopener" download>'
+            f"Download {html.escape(_ext(item.name))}</a>"
+            if url
+            else ""
+        )
+        delete = _button(
+            "libdel",
+            item.job_id,
+            "Delete",
+            kind="danger",
+            confirm=f"Delete “{item.name}” and its upload from storage? This can't be undone.",
+        )
+        rows.append(
+            f'<article class="mc-job mc-lib-item" data-key="lib-{html.escape(item.key)}">'
+            f'<header class="mc-job-head"><h3 class="mc-job-name" title="{html.escape(item.name)}">'
+            f"{html.escape(item.name)}</h3></header>"
+            f'<div class="mc-job-meta">{" · ".join(html.escape(m) for m in meta)}</div>'
+            f'<div class="mc-job-actions">{download}{delete}</div></article>'
+        )
+    return head + '<div class="mc-jobs">' + "".join(rows) + "</div>"

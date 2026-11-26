@@ -134,6 +134,11 @@ footer { display: none !important; }
 .mc-empty-art { font-size: 40px; margin-bottom: 6px; }
 .mc-empty p { margin: 4px 0; }
 
+/* ---------- library ---------- */
+.mc-lib-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 4px; }
+.mc-lib-item .mc-job-meta { margin-top: 6px; }
+.mc-tabs > .tab-wrapper button, .mc-tabs button[role="tab"] { font-weight: 650; font-size: 14px; }
+
 /* ---------- login ---------- */
 .mc-login-wrap { min-height: 78vh; display: grid !important; place-items: center; }
 .mc-login { width: min(420px, 92vw); margin: 0 auto; padding: 30px 28px !important; }

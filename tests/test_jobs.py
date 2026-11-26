@@ -228,3 +228,24 @@ def test_cancel_and_retry(env):
 )
 def test_quota_message_parsing(message, expected):
     assert quota_retry_after(message) == expected
+
+
+def test_library_lists_stored_archives_and_deletes_orphans(tmp_path):
+    from main.jobs import JobOptions, JobStore
+    from main.storage import LocalStorage
+
+    storage = LocalStorage(tmp_path / "s")
+    store = JobStore(storage)
+    name = "[Urakan] Tomo Mama [English].zip"
+    storage.write_bytes(f"colorization/colored/20261126-103908-f116bc/{name}", b"zip")
+    storage.write_bytes("colorization/raw/20261126-103908-f116bc/x.zip", b"raw")
+    storage.write_bytes("colorization/colored/not-a-job/evil.zip", b"zip")  # ignored: not a job id
+    items = store.library()
+    assert [(i.job_id, i.name, i.size, i.job_status) for i in items] == [("20261126-103908-f116bc", name, 3, None)]
+    store.delete_stored("20261126-103908-f116bc")  # no job record: the files go anyway
+    assert store.library() == [] and storage.list("colorization/raw/") == []
+    import pytest
+
+    with pytest.raises(ValueError):
+        store.delete_stored("../raw")
+    assert JobOptions()  # options still constructible (import sanity)
