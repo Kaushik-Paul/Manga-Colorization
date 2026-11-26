@@ -111,8 +111,23 @@ def fix_random_seeds(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def _download(*args, attempts: int = 5, **kwargs) -> str:
+    """snapshot_download with retries: a transient Hub error (e.g. 504) at startup would
+    otherwise leave the Space in RUNTIME_ERROR until someone restarts it."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return snapshot_download(*args, **kwargs)
+        except Exception as exc:  # network / 5xx; files already fetched are reused next try
+            if attempt == attempts:
+                raise
+            wait = 10 * attempt
+            log.warning("Weight download failed (%s), retrying in %ds (%d/%d)", exc, wait, attempt, attempts)
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
 def _download_weights() -> tuple[str, str]:
-    cobra_dir = snapshot_download(
+    cobra_dir = _download(
         settings.cobra_repo,
         revision=settings.cobra_revision,
         allow_patterns=[
@@ -121,7 +136,7 @@ def _download_weights() -> tuple[str, str]:
             *[f"{d}/*" for s in settings.styles for d in STYLE_DIRS[s]],
         ],
     )
-    pixart_dir = snapshot_download(
+    pixart_dir = _download(
         settings.pixart_repo,
         revision=settings.pixart_revision,
         allow_patterns=[
