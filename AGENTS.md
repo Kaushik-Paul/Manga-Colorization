@@ -139,14 +139,15 @@ cp .env.example .env                       # then fill in the values (never prin
 uv run pytest                              # CPU-only tests with a fake GPU and folder storage
 uv run ruff check main tests               # lint (line length 120)
 uv run python -m main.scripts.ui_dev       # real UI, fake colorizer, local storage, password "dev"
+uv run python -m main.scripts.deploy_space --dry-run       # list the upload set and the Space header, upload nothing
 uv run python -m main.scripts.deploy_space --message "…"   # upload README, requirements, main/ to the Space
 uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # SPENDS GPU QUOTA
 uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_testing/prepared/
 ```
 
 - **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
-  `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui_render.py`. Add or update tests
-  with every behavior change.
+  `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui_render.py`,
+  `test_deploy_space.py`. Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
 - **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
@@ -157,6 +158,14 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   - To stop the dev server, use a bracketed pattern such as `pkill -f "[m]ain.scripts.ui_dev"`.
     A plain `pkill -f` pattern matches and kills your own shell.
 - **Deploy and verify:**
+  - Always deploy with `main.scripts.deploy_space`; never upload to the Space by hand or with
+    `gradio deploy`. It uploads one commit (one rebuild) of `README.md`, `requirements.txt` and
+    `main/**`, without caches or `.env`.
+  - The Space's YAML header (title, emoji, `sdk_version`, `app_file`, …) lives in
+    `SPACE_METADATA` in that script, not in `README.md`, so GitHub shows a clean README. The
+    script puts the header on top of the README only in the copy it uploads, and refuses to
+    deploy if `README.md` has a header of its own. Change Space settings there.
+    `sdk_version` follows the local Gradio pin in `pyproject.toml`.
   - Merge first, then deploy from `master`.
   - Poll `HfApi().space_info(id).runtime.stage` until `RUNNING`.
   - Check the change on the live Space. A real end-to-end job spends GPU, so check the quota
