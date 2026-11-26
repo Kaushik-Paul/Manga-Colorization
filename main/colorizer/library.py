@@ -2,8 +2,8 @@
 background color variety than a series' own references (often just one cover).
 
 Layout: main/colorizer/assets/library/<set name>/*.jpg (e.g. `scenes/`). Images are
-generated once by `main/scripts/generate_library.py` (FLUX.2 [klein] 4B, Apache-2.0)
-and committed. Loaded once at startup, so GPU calls only pass set names.
+generated once with FLUX.2 [klein] 4B (Apache-2.0; prompts, seeds and model revision in
+library.json) and committed. Loaded once at startup, so GPU calls only pass set names.
 """
 
 from __future__ import annotations

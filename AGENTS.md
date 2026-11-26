@@ -82,12 +82,11 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 | `main/auth.py` | Password, signed browser sessions, internal API key, login rate limit |
 | `main/archive.py` | Safe ZIP/CBZ reading (zip-bomb and path checks), natural page order |
 | `main/references.py` | Detects pages that are already colored |
-| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library), `segment.py` |
+| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library, generated once with FLUX.2 [klein] 4B; prompts, seeds and model revision in `library.json`), `segment.py` |
 | `main/ui_render.py`, `main/ui_assets.py` | HTML for job cards, status bar and library; theme, CSS, page JS |
 | `main/probe.py` | Hidden `/colorize_pages` API used by the benchmark |
 | `main/config.py` | All settings from environment variables (defaults documented inline) |
-| `main/scripts/` | `deploy_space`, `ui_dev`, `benchmark`, `compare_runs`, `prepare_test_set`, `postprocess_preview`, `generate_library` |
-| `main/scenegen/` | One-off Space that generated the color library with FLUX.2 [klein] 4B; kept so the library can be regenerated |
+| `main/scripts/` | `deploy_space`, `ui_dev`, `benchmark`, `compare_runs`, `prepare_test_set`, `postprocess_preview` |
 
 ### Pipeline per page
 
@@ -160,7 +159,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 - **Deploy and verify:**
   - Always deploy with `main.scripts.deploy_space`; never upload to the Space by hand or with
     `gradio deploy`. It uploads one commit (one rebuild) of `README.md`, `requirements.txt` and
-    `main/**`, without caches or `.env`.
+    `main/**`, without caches or `.env`, and deletes Space files that are gone locally.
   - The Space's YAML header (title, emoji, `sdk_version`, `app_file`, …) lives in
     `SPACE_METADATA` in that script, not in `README.md`, so GitHub shows a clean README. The
     script puts the header on top of the README only in the copy it uploads, and refuses to
@@ -212,3 +211,8 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
 `git log --diff-filter=D -- FEASIBILITY.md PLAN.md` and `git show <sha>^:FEASIBILITY.md`.
+
+The color library's generator (a one-off FLUX.2 [klein] Space, `main/scenegen/`, and
+`main/scripts/generate_library.py`) was removed along with its Space once the library was
+committed. To regenerate or extend the library, restore them from git history
+(`git log --diff-filter=D -- main/scenegen`).
