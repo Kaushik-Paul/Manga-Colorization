@@ -266,8 +266,8 @@ def refresh(token: str | None, selected: str | None, last_sig: str):
     return jobs_html, stats_html, sig
 
 
-def describe_uploads(files):
-    if not files:
+def describe_uploads(files, token: str | None):
+    if not files or not _authed(token):
         return gr.update(value="", visible=False)
     lines = []
     for path, name in files:
@@ -406,7 +406,12 @@ LOGIN_HEAD = """
 
 
 def build_ui() -> gr.Blocks:
-    with gr.Blocks(title="Manga Colorizer", theme=THEME, css=CSS, head=HEAD) as demo:
+    # Gradio's upload route is open to anyone who can reach the Space (it is public), so files
+    # that never become a job are swept from its cache: every 30 min, anything older than 2 h.
+    # Job files live in settings.work_dir and the bucket, which this doesn't touch.
+    with gr.Blocks(
+        title="Manga Colorizer", theme=THEME, css=CSS, head=HEAD, delete_cache=(1800, 7200)
+    ) as demo:
         session = gr.BrowserState("", storage_key=SESSION_KEY, secret=BROWSER_STATE_SECRET)
         selected = gr.State(None)
         last_sig = gr.State("")
@@ -491,7 +496,9 @@ def build_ui() -> gr.Blocks:
             ).then(lambda: "", outputs=last_sig).then(refresh, **refresh_io)
         logout_btn.click(logout, outputs=[*view_outputs, session, last_sig])
         timer.tick(refresh, **refresh_io, queue=False, show_progress="hidden")
-        uploads.change(describe_uploads, inputs=uploads, outputs=upload_info, queue=False, show_progress="hidden")
+        uploads.change(
+            describe_uploads, inputs=[uploads, session], outputs=upload_info, queue=False, show_progress="hidden"
+        )
         start_btn.click(
             start, inputs=[uploads, preset, variety, chain, session], outputs=[uploads, upload_info],
             concurrency_limit=2,
