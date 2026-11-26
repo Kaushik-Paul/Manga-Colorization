@@ -42,20 +42,31 @@ Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
 from main.colorizer.base import ColorizeParams  # noqa: E402
 from main.colorizer.cobra import CobraColorizer  # noqa: E402
 from main.colorizer.library import load_library  # noqa: E402
-from main.colorizer.postprocess import DEFAULT_PRESET, PRESETS, enhance_color, restore_original_detail  # noqa: E402
+from main.colorizer.postprocess import (  # noqa: E402
+    DEFAULT_PRESET,
+    PRESETS,
+    composite_passes,
+    enhance_color,
+    restore_original_detail,
+)
+from main.colorizer.segment import CharacterSegmenter  # noqa: E402
 
 BACKEND = CobraColorizer()  # loads all weights at startup (CPU side on ZeroGPU)
 LIBRARY = load_library()  # module global: visible to the forked ZeroGPU worker, never pickled per call
 # CLIP embeddings per library set, filled by the first GPU call that uses the set and reused after.
 # Lives in the main process: the GPU worker returns new embeddings instead of mutating state.
 LIBRARY_EMB: dict = {}
+SEGMENTER = CharacterSegmenter()  # CPU (ONNX Runtime); used only for the two-pass background mode
 DEFAULT_TOP_K = 2
 DEFAULT_LIBRARY_TOP_K = 4  # "lib_heavy": preferred by the user in the 2026-11-26 review
 
 
 def _gpu_duration(pages, references, params, library_sets=(), library_embs=None) -> int:
     estimate = settings.gpu_base_seconds + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
-    if params.library_top_k > 0 and any(name not in (library_embs or {}) for name in library_sets):
+    if params.background_pass:
+        estimate *= 2
+    uses_library = params.library_top_k > 0 or params.background_pass
+    if uses_library and any(name not in (library_embs or {}) for name in library_sets):
         estimate += 10  # one-time CLIP indexing of the library
     return int(min(settings.gpu_max_duration, max(20, estimate)))
 
@@ -77,7 +88,7 @@ def _colorize_on_gpu(
         torch.cuda.reset_peak_memory_stats()
     t = time.perf_counter()
     library, library_emb, new_embs = None, None, {}
-    if params.library_top_k > 0 and library_sets:
+    if (params.library_top_k > 0 or params.background_pass) and library_sets:
         library_embs = dict(library_embs or {})
         for name in library_sets:
             if name not in library_embs:
@@ -92,7 +103,7 @@ def _colorize_on_gpu(
     if torch.cuda.is_available():
         gpu_info["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
         gpu_info["gpu_name"] = torch.cuda.get_device_name(0)
-    return [(r.image, r.timings, r.info) for r in results], gpu_info, new_embs
+    return [(r.image, r.background, r.timings, r.info) for r in results], gpu_info, new_embs
 
 
 def _open(files) -> list[tuple[str, Image.Image]]:
@@ -116,6 +127,7 @@ def colorize_pages(
     color_preset=DEFAULT_PRESET,
     library_top_k=DEFAULT_LIBRARY_TOP_K,
     library_sets=None,
+    background_pass=False,
 ):
     """API: /colorize_pages. Returns (output files, JSON report string)."""
     pages = _open(page_files)
@@ -134,10 +146,17 @@ def colorize_pages(
     unknown = sorted(set(library_sets) - set(LIBRARY))
     if unknown:
         raise gr.Error(f"Unknown library sets {unknown}; available: {sorted(LIBRARY)}.")
+    if background_pass and not library_sets:
+        raise gr.Error("The background pass needs at least one library set.")
     if not refs and not (library_sets and int(library_top_k) > 0):
         raise gr.Error("Upload at least one colored reference image, or enable the color library.")
     params = ColorizeParams(
-        style=style, steps=int(steps), top_k=int(top_k), seed=int(seed), library_top_k=int(library_top_k)
+        style=style,
+        steps=int(steps),
+        top_k=int(top_k),
+        seed=int(seed),
+        library_top_k=int(library_top_k),
+        background_pass=bool(background_pass),
     )
     requested = time.time()
     cached = {name: LIBRARY_EMB[name] for name in library_sets if name in LIBRARY_EMB}
@@ -149,8 +168,18 @@ def colorize_pages(
 
     out_dir = Path(tempfile.mkdtemp(prefix="colorized_"))
     files, page_reports = [], []
-    for (name, src), (image, timings, info) in zip(pages, results, strict=True):
+    for (name, src), (image, background, timings, info) in zip(pages, results, strict=True):
         stem = Path(name).stem
+        if background is not None:
+            # Two-pass: characters from the series-guided pass, the rest from the library pass.
+            t = time.perf_counter()
+            mask = SEGMENTER.mask(image)
+            timings["segmentation_cpu"] = round(time.perf_counter() - t, 3)
+            info["character_fraction"] = round(float(mask.mean()), 3)
+            restore_original_detail(src, image, enhance).save(out_dir / f"{stem}_charpass.png")
+            Image.fromarray((mask * 255).astype("uint8")).save(out_dir / f"{stem}_mask.png")
+            files += [str(out_dir / f"{stem}_charpass.png"), str(out_dir / f"{stem}_mask.png")]
+            image = composite_passes(image, background, mask)
         raw_path = out_dir / f"{stem}.png"
         enhance_color(image, enhance).save(raw_path)
         files.append(str(raw_path))
@@ -209,6 +238,10 @@ def build_ui() -> gr.Blocks:
                         0, 10, value=DEFAULT_LIBRARY_TOP_K, step=1, label="Library refs per quadrant",
                         info="Extra color variety from the generic scene library (0 = off)",
                     )
+                    background_pass = gr.Checkbox(
+                        value=False, label="Two-pass backgrounds (experimental, ~2x GPU)",
+                        info="Characters from your references, backgrounds from a library-only pass",
+                    )
                     library_sets = gr.CheckboxGroup(list(LIBRARY), value=list(LIBRARY), label="Library sets")
                 run = gr.Button("Colorize", variant="primary")
             with gr.Column():
@@ -218,7 +251,7 @@ def build_ui() -> gr.Blocks:
             colorize_pages,
             inputs=[
                 page_files, reference_files, style, steps, top_k, seed, preserve_detail, color_preset,
-                library_top_k, library_sets,
+                library_top_k, library_sets, background_pass,
             ],
             outputs=[outputs, report],
             api_name="colorize_pages",

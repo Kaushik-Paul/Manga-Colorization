@@ -18,6 +18,10 @@ class ColorizeParams:
     steps: int = 10
     top_k: int = 2  # reference patches retrieved per page quadrant (4 quadrants -> 4*top_k refs)
     library_top_k: int = 4  # extra patches per quadrant from the generic color library (0 = off)
+    # Second, library-only pass per page for backgrounds; the caller composites it behind the
+    # characters of the first pass using a character mask. About doubles GPU time per page.
+    background_pass: bool = False
+    background_top_k: int = 3  # library patches per quadrant in the background pass
     seed: int = 0
 
     def to_dict(self) -> dict:
@@ -27,6 +31,7 @@ class ColorizeParams:
 @dataclass
 class PageResult:
     image: Image.Image  # colorized output at the model's output resolution
+    background: Image.Image | None = None  # library-only pass, when params.background_pass
     timings: dict[str, float] = field(default_factory=dict)
     info: dict = field(default_factory=dict)
 
