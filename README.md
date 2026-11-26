@@ -73,8 +73,11 @@ back to a rolling 24 h budget of its own measured use.
 |---|---|
 | `APP_PASSWORD` | Password for the app. Without it nobody can log in (fails closed). Changing it signs everyone out. |
 | `HF_TOKEN` | Owner's token. Background jobs use it to call the Space's own GPU endpoint |
-| `GCP_SERVICE_ACCOUNT_BASE64` | Base64 of the GCS service-account JSON key |
-| `GCP_BUCKET_NAME` | Bucket; everything lives under `colorization/` |
+| `GCP_SERVICE_ACCOUNT_BASE64` | Base64 of the JSON key of a service account with `roles/storage.objectAdmin` on this bucket only |
+| `GCP_BUCKET_NAME` | This project's own bucket; everything lives under `colorization/` |
+
+The bucket is `us-east1`, Standard class (free-tier region), with a lifecycle rule that deletes
+objects 30 days after upload and soft delete turned off (soft-deleted bytes are billed).
 
 Optional variables (defaults in `main/config.py`): `GPU_QUOTA_RESERVE_MINUTES` (3),
 `DAILY_GPU_BUDGET_MINUTES` (36, fallback only),

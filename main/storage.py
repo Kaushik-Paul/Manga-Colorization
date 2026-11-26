@@ -1,10 +1,10 @@
 """Object storage for uploads, job state and finished archives.
 
 Two backends behind one interface:
-- `GCSStorage`: the shared Google Cloud Storage bucket (production, credentials from env).
+- `GCSStorage`: this project's own Google Cloud Storage bucket (production, credentials from env).
 - `LocalStorage`: a folder on disk (tests and local development without cloud access).
 
-Layout (all under one prefix, `colorization/` by default, so the bucket can be shared):
+Layout (all under one prefix, `colorization/` by default):
 
     raw/<job_id>/<original file name>        the uploaded ZIP/CBZ, name kept byte for byte
     colored/<job_id>/<original file name>    the colored archive, same name as the upload
@@ -262,7 +262,8 @@ class GCSStorage:
         )
 
     def usage_bytes(self) -> int:
-        """Whole-bucket size (the 5 GB free tier is per bucket, shared with other projects)."""
+        """Whole-bucket size. The bucket is this project's alone; the 5 GB free tier counts all
+        of the billing account's US-region buckets together."""
         now = time.monotonic()
         if self._usage is None or now - self._usage[0] > self.USAGE_CACHE_SECONDS:
             self._usage = (now, sum(b.size or 0 for b in self._client.list_blobs(self._bucket)))
