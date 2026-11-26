@@ -46,13 +46,14 @@ from main.archive import ArchiveError, page_names, read_page, read_pages  # noqa
 from main.config import settings  # noqa: E402
 from main.gpu_client import DirectGpuClient, SpaceGpuClient  # noqa: E402
 from main.jobs import DONE, RUNNING, WAITING_QUOTA, Budget, Job, JobOptions, JobStore, Worker  # noqa: E402
+from main.quota import HubQuota  # noqa: E402
 from main.ui_assets import CSS, HEAD, THEME  # noqa: E402
 from main.ui_render import JobView, human_duration, job_list, status_bar  # noqa: E402
 
 log = logging.getLogger("app")
 
 GPU_CONCURRENCY = "gpu"  # one GPU call at a time, whichever endpoint asks
-STORAGE_FREE_TIER_BYTES = 5 * 1000**3  # GCS always-free: 5 GB-month per billing account
+STORAGE_FREE_TIER_BYTES = 5 * 1024**3  # GCS always-free: 5 GB-month (GCP's GB = 2^30 bytes)
 SESSION_KEY = "manga-colorizer-session"
 # BrowserState's secret ships in the page config, so it protects nothing; the session token's
 # own HMAC is what counts. It only has to be stable so stored sessions survive restarts.
@@ -64,7 +65,9 @@ DEFAULT_CALL_SECONDS = 25.0  # wall time per GPU call before we have measurement
 STORAGE = storage_mod.from_settings()
 STORE = JobStore(STORAGE)
 STORE.load()
-BUDGET = Budget(STORAGE, settings.daily_gpu_budget_minutes * 60)
+BUDGET = Budget(STORAGE, settings.daily_gpu_budget_minutes * 60)  # fallback when the Hub can't be read
+QUOTA_RESERVE_S = settings.gpu_quota_reserve_minutes * 60
+QUOTA = HubQuota(os.environ.get("HF_TOKEN"), QUOTA_RESERVE_S, fallback=BUDGET)  # real ZeroGPU quota
 CALL_TIMES: dict[str, list[float]] = {}  # job id -> wall-clock time of each finished GPU call (ETA)
 LIMITER = auth.LoginLimiter()
 
@@ -88,7 +91,7 @@ WORKER = Worker(
     Path(settings.work_dir),
     chunk_size=settings.max_pages_per_call,
     on_progress=_on_progress,
-    budget=BUDGET,
+    budget=QUOTA,
     estimate_call_seconds=settings.gpu_base_seconds + settings.max_pages_per_call * 3.5,
 )
 WORKER.start()
@@ -187,8 +190,10 @@ def _render(selected: str | None) -> tuple[str, str]:
                 selected=j.id == selected)
         for j in jobs
     ]  # fmt: skip
+    # Page polls only re-read the quota every 5 min; the worker refreshes it around jobs.
     stats = status_bar(
-        BUDGET.used(), BUDGET.limit, _storage_bytes(), STORAGE_FREE_TIER_BYTES, _worker_state(jobs)
+        QUOTA.snapshot(max_age=300), QUOTA_RESERVE_S, _storage_bytes(), STORAGE_FREE_TIER_BYTES,
+        _worker_state(jobs),
     )
     return job_list(views), stats
 
@@ -270,12 +275,14 @@ def describe_uploads(files, token: str | None):
     if not files or not _authed(token):
         return gr.update(value="", visible=False)
     lines = []
+    quota = QUOTA.snapshot(max_age=300)
     for path, name in files:
         try:
             n = len(page_names(Path(path)))
             calls = math.ceil(n / settings.max_pages_per_call)
             est = calls * (settings.max_pages_per_call * 2.9 + 1.5) / 60
-            lines.append(f"**{name}** · {n} pages · about {est:.1f} GPU min")
+            left = f" (of {quota.left_s / 60:.1f} min left today)" if quota else ""
+            lines.append(f"**{name}** · {n} pages · about {est:.1f} GPU min{left}")
         except (ArchiveError, zipfile.BadZipFile, OSError):
             lines.append(f"**{name}** · not a readable ZIP/CBZ archive")
     return gr.update(value="\n\n".join(lines), visible=True)
@@ -312,6 +319,10 @@ def job_action(command: str, token: str | None, selected: str | None):
         action, job_id, _ = (command or "").split(":", 2)
     except ValueError:
         return gr.skip(), gr.skip(), gr.skip(), gr.skip(), gr.skip()
+    if action == "quota":  # refresh button on the quota pill
+        if QUOTA.refresh() is None:
+            gr.Warning("Couldn't read the GPU quota from Hugging Face right now.")
+        return selected, gr.skip(), gr.skip(), gr.skip(), gr.skip()
     job = STORE.get(job_id)
     if job is None:
         gr.Warning("That archive no longer exists.")

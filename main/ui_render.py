@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 
 from main.jobs import CANCELLED, DONE, FAILED, PACKAGING, PREPARING, QUEUED, RUNNING, WAITING_QUOTA, Job
+from main.quota import QuotaSnapshot
 
 STATUS_LABELS = {
     QUEUED: ("Queued", "queued"),
@@ -169,37 +170,57 @@ def job_list(views: list[JobView], now: float | None = None) -> str:
     return '<div class="mc-jobs">' + "".join(job_card(v, now) for v in views) + "</div>"
 
 
-def stat_pill(label: str, value: str, tone: str = "", hint: str = "", fill: float | None = None) -> str:
+def stat_pill(
+    label: str, value: str, tone: str = "", hint: str = "", fill: float | None = None, sub: str = "", action: str = ""
+) -> str:
     bar = ""
     if fill is not None:
         pct = max(0, min(100, round(fill * 100)))
         bar = f'<div class="mc-meter"><span style="width:{pct}%"></span></div>'
     title = f' title="{html.escape(hint)}"' if hint else ""
+    button = ""
+    if action:
+        button = (
+            f'<button type="button" class="mc-icon-btn" data-job-action="{html.escape(action)}:-" '
+            'title="Refresh" aria-label="Refresh">↻</button>'
+        )
+    sub_html = f'<div class="mc-stat-sub">{html.escape(sub)}</div>' if sub else ""
     return (
         f'<div class="mc-stat mc-stat-{tone}" data-key="stat-{html.escape(label)}"{title}>'
-        f'<div class="mc-stat-label">{html.escape(label)}</div>'
-        f'<div class="mc-stat-value">{html.escape(value)}</div>{bar}</div>'
+        f'<div class="mc-stat-label"><span>{html.escape(label)}</span>{button}</div>'
+        f'<div class="mc-stat-value">{html.escape(value)}</div>{sub_html}{bar}</div>'
+    )
+
+
+def quota_pill(quota: QuotaSnapshot, reserve_s: float, now: float | None = None) -> str:
+    """ZeroGPU quota left today, from the Hub's billing numbers (see main/quota.py)."""
+    now = now or time.time()
+    left_min, limit_min = quota.left_s / 60, quota.limit_s / 60
+    resets = time.strftime("%H:%M UTC", time.gmtime(quota.resets_at))
+    return stat_pill(
+        "GPU quota left today",
+        f"{left_min:.1f} / {limit_min:.0f} min",
+        "warn" if quota.left_s < reserve_s + 300 else "",
+        f"Your ZeroGPU quota from Hugging Face billing, all Spaces included. Jobs pause "
+        f"{reserve_s / 60:.0f} min before it runs out and continue after the reset at {resets}. "
+        f"Updated {relative_time(quota.fetched_at, now)}.",
+        quota.left_s / quota.limit_s if quota.limit_s else 0,
+        sub=f"resets in {human_duration(quota.resets_at - now)}",
+        action="quota",
     )
 
 
 def status_bar(
-    gpu_used_s: float,
-    gpu_budget_s: float,
+    quota: QuotaSnapshot | None,
+    reserve_s: float,
     storage_bytes: int | None,
     storage_limit_bytes: int,
     worker_state: str,
+    now: float | None = None,
 ) -> str:
-    gpu_fill = gpu_used_s / gpu_budget_s if gpu_budget_s else 0
-    gpu_tone = "warn" if gpu_fill > 0.85 else ""
-    pills = [
-        stat_pill(
-            "GPU, last 24 h",
-            f"{gpu_used_s / 60:.1f} / {gpu_budget_s / 60:.0f} min",
-            gpu_tone,
-            "Measured GPU time of this app's jobs. ZeroGPU's own daily quota is 40 min.",
-            gpu_fill,
-        ),
-    ]
+    pills = []
+    if quota is not None:  # unknown quota: no pill rather than a made-up number
+        pills.append(quota_pill(quota, reserve_s, now))
     if storage_bytes is not None:
         fill = storage_bytes / storage_limit_bytes
         pills.append(
@@ -207,7 +228,7 @@ def status_bar(
                 "Bucket storage",
                 f"{human_bytes(storage_bytes)} / {human_bytes(storage_limit_bytes)}",
                 "warn" if fill > 0.85 else "",
-                "Whole bucket (shared with other projects). Files auto-delete after 30 days.",
+                "Whole bucket (shared with other projects); free tier 5 GB. Files auto-delete after 30 days.",
                 fill,
             )
         )

@@ -56,7 +56,11 @@ class Settings:
     local_storage: str = os.environ.get("LOCAL_STORAGE_DIR", "output/storage")
 
     # Jobs
+    # Fallback guard (rolling 24 h of our own measured use) for when the Hub's quota numbers
+    # can't be read; normally the real quota from main/quota.py decides.
     daily_gpu_budget_minutes: float = _float("DAILY_GPU_BUDGET_MINUTES", 36)  # ZeroGPU PRO quota is 40
+    # Never let jobs take the real quota below this: past zero ZeroGPU may bill prepaid credits.
+    gpu_quota_reserve_minutes: float = _float("GPU_QUOTA_RESERVE_MINUTES", 3)
     work_dir: str = os.environ.get("WORK_DIR", "/tmp/manga-colorizer")
     max_upload_mb: int = _int("MAX_UPLOAD_MB", 1024)
 

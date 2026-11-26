@@ -62,7 +62,15 @@ footer { display: none !important; }
 .mc-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
 .mc-stat { background: var(--mc-card); border: 1px solid var(--mc-border); border-radius: 14px; padding: 10px 14px;
   box-shadow: var(--mc-shadow); }
-.mc-stat-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--mc-muted); }
+.mc-stat-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--mc-muted);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; }
+.mc-stat-sub { font-size: 12px; color: var(--mc-muted); margin-top: 1px; }
+.mc-icon-btn { font: inherit; font-size: 14px; line-height: 1; width: 24px; height: 24px; border-radius: 8px;
+  border: 1px solid var(--mc-border); background: transparent; color: var(--mc-muted); cursor: pointer;
+  display: inline-grid; place-items: center; padding: 0; transition: color .15s, border-color .15s; }
+.mc-icon-btn:hover { color: var(--mc-accent); border-color: var(--mc-accent); }
+.mc-icon-btn.mc-spin { animation: mc-rotate .8s linear infinite; }
+@keyframes mc-rotate { to { transform: rotate(360deg); } }
 .mc-stat-value { font-size: 16px; font-weight: 650; color: var(--mc-text); margin-top: 2px; font-variant-numeric: tabular-nums; }
 .mc-stat-live .mc-stat-value::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
   background: var(--mc-ok); margin-right: 7px; vertical-align: middle; animation: mc-pulse 1.6s infinite; }
@@ -212,6 +220,10 @@ HEAD = """
     const box = document.querySelector("#mc-action textarea, #mc-action input");
     const trigger = document.querySelector("#mc-action-go");
     if (!box || !trigger) return;
+    if (button.classList.contains("mc-icon-btn")) {
+      button.classList.add("mc-spin");
+      setTimeout(() => button.classList.remove("mc-spin"), 1500);
+    }
     setValue(box, button.getAttribute("data-job-action") + ":" + Date.now());
     setTimeout(() => trigger.click(), 30);
   });
