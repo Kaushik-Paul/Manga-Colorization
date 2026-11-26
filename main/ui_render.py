@@ -3,7 +3,8 @@
 Everything user-supplied (archive names, error messages) goes through `html.escape`: the
 Space is public, and a crafted file name must not be able to inject markup or script.
 Buttons carry `data-job-action="<action>:<job id>"`; a small script in the page head forwards
-clicks to a hidden Gradio button (see `main/ui_assets.py`).
+clicks to a hidden Gradio button (see `main/ui_assets.py`). Cards and pills carry `data-key`, so
+that script can patch the visible copy in place instead of replacing it (no flashing).
 """
 
 from __future__ import annotations
@@ -139,7 +140,7 @@ def job_card(view: JobView, now: float | None = None) -> str:
     counts = f"{job.done_pages}/{job.to_color} pages" if job.to_color and job.status != DONE else ""
 
     return f"""
-<article class="mc-job mc-job-{tone}{" mc-job-selected" if view.selected else ""}" data-job-id="{html.escape(job.id)}">
+<article class="mc-job mc-job-{tone}{" mc-job-selected" if view.selected else ""}" data-key="job-{html.escape(job.id)}">
   <header class="mc-job-head">
     <h3 class="mc-job-name" title="{name}">{name}</h3>
     <span class="mc-chip mc-chip-{tone}">{html.escape(label)}</span>
@@ -175,7 +176,8 @@ def stat_pill(label: str, value: str, tone: str = "", hint: str = "", fill: floa
         bar = f'<div class="mc-meter"><span style="width:{pct}%"></span></div>'
     title = f' title="{html.escape(hint)}"' if hint else ""
     return (
-        f'<div class="mc-stat mc-stat-{tone}"{title}><div class="mc-stat-label">{html.escape(label)}</div>'
+        f'<div class="mc-stat mc-stat-{tone}" data-key="stat-{html.escape(label)}"{title}>'
+        f'<div class="mc-stat-label">{html.escape(label)}</div>'
         f'<div class="mc-stat-value">{html.escape(value)}</div>{bar}</div>'
     )
 
