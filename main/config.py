@@ -40,8 +40,11 @@ class Settings:
     # ZeroGPU call sizing. Effective (actual) GPU seconds are charged; the requested
     # duration only affects queue priority and the hard timeout of a call.
     max_pages_per_call: int = _int("MAX_PAGES_PER_CALL", 4)
-    gpu_base_seconds: float = _float("GPU_BASE_SECONDS", 15)
-    gpu_seconds_per_page_10_steps: float = _float("GPU_SECONDS_PER_PAGE_10_STEPS", 15)
+    # Measured (2026-11-26, 10 steps): ~2.9 s/page without guided SR, ~4.4 s with it, plus ~0.35 s
+    # per reference image to embed. Defaults keep ~1.5-2x headroom; a call that overruns is killed.
+    gpu_base_seconds: float = _float("GPU_BASE_SECONDS", 10)
+    gpu_seconds_per_page_10_steps: float = _float("GPU_SECONDS_PER_PAGE_10_STEPS", 6)
+    gpu_seconds_per_reference: float = _float("GPU_SECONDS_PER_REFERENCE", 0.75)
     gpu_max_duration: int = _int("GPU_MAX_DURATION", 120)
 
     # Input limits
