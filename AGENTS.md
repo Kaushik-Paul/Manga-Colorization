@@ -190,4 +190,6 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 
-Full experiment history with numbers is in `FEASIBILITY.md`.
+The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
+in `PLAN.md`). Both were removed once this summary replaced them; read them with
+`git log --diff-filter=D -- FEASIBILITY.md PLAN.md` and `git show <sha>^:FEASIBILITY.md`.
