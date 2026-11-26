@@ -1,0 +1,221 @@
+"""Probe/benchmark API: colorize a few loose pages with full control over every knob.
+
+Registered as hidden endpoints in the app (`/colorize_pages`) for `main/scripts/benchmark.py`.
+The Space is public, so every call needs the internal key (`main.auth.internal_key()`).
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import time
+from functools import cache
+from pathlib import Path
+
+import gradio as gr
+from PIL import Image
+
+from main import auth
+from main.colorizer.base import ColorizeParams
+from main.colorizer.postprocess import (
+    DEFAULT_PRESET,
+    PRESETS,
+    composite_passes,
+    enhance_color,
+    restore_original_detail,
+)
+from main.config import settings
+from main.gpu import (
+    BACKEND,
+    DEFAULT_LIBRARY_TOP_K,
+    DEFAULT_SUPER_RESOLUTION,
+    LIBRARY,
+    SERIES_SAFE_SETS,
+    _gpu_duration,
+    run_batch,
+)
+
+
+@cache
+def _segmenter():
+    """anime-seg (CPU, ONNX), only for the experimental two-pass mode; loaded on first use."""
+    from main.colorizer.segment import CharacterSegmenter
+
+    return CharacterSegmenter()
+
+
+def _name_retrieved(info: dict, refs, library_sets) -> dict:
+    """Replace retrieved patch indices with readable source names (5 patches per image)."""
+    library = [img for name in library_sets for img in LIBRARY[name]]
+    sources = {
+        "retrieved_per_quadrant": [name for name, _ in refs],
+        "library_retrieved_per_quadrant": [img.info.get("library_name", "?") for img in library],
+        "background_retrieved_per_quadrant": [img.info.get("library_name", "?") for img in library],
+    }
+    out = dict(info)
+    for key, names in sources.items():
+        if key in out:
+            out[key] = [[f"{names[j // 5]}#{j % 5}" if j // 5 < len(names) else j for j in q] for q in out[key]]
+    return out
+
+
+def _open(files) -> list[tuple[str, Image.Image]]:
+    out = []
+    for f in files or []:
+        path = f if isinstance(f, str) else f.name
+        img = Image.open(path)
+        img.load()
+        out.append((Path(path).name, img))
+    return out
+
+
+def colorize_pages(
+    page_files,
+    reference_files,
+    style,
+    steps,
+    top_k,
+    seed,
+    preserve_detail,
+    color_preset=DEFAULT_PRESET,
+    library_top_k=DEFAULT_LIBRARY_TOP_K,
+    library_sets=None,
+    background_pass=False,
+    super_resolution=DEFAULT_SUPER_RESOLUTION,
+    chain_files=None,
+    chain_top_k=1,
+    api_key="",
+):
+    """API: /colorize_pages. Returns (output files, JSON report string).
+    `chain_files`: recently colorized pages, used as a separate low-weight reference pool.
+    `api_key`: `main.auth.internal_key()` (the Space is public; this endpoint spends GPU quota)."""
+    if not auth.verify_internal(api_key):
+        raise gr.Error("Unauthorized.")
+    pages = _open(page_files)
+    refs = _open(reference_files)
+    chain = _open(chain_files)
+    if not pages:
+        raise gr.Error("Upload at least one page.")
+    if len(pages) > settings.max_pages_per_call:
+        raise gr.Error(f"At most {settings.max_pages_per_call} pages per call (MAX_PAGES_PER_CALL).")
+    if len(refs) > settings.max_reference_images:
+        raise gr.Error(f"At most {settings.max_reference_images} reference images (MAX_REFERENCE_IMAGES).")
+
+    if color_preset not in PRESETS:
+        raise gr.Error(f"Unknown color preset {color_preset!r}; choose one of {sorted(PRESETS)}.")
+    enhance = PRESETS[color_preset]
+    if library_sets is None:  # default: scenes only when the series has refs; everything when it has none
+        library_sets = [s for s in SERIES_SAFE_SETS if s in LIBRARY] if refs else list(LIBRARY)
+    library_sets = tuple(library_sets)
+    unknown = sorted(set(library_sets) - set(LIBRARY))
+    if unknown:
+        raise gr.Error(f"Unknown library sets {unknown}; available: {sorted(LIBRARY)}.")
+    if background_pass and not library_sets:
+        raise gr.Error("The background pass needs at least one library set.")
+    if not refs and not chain and not (library_sets and int(library_top_k) > 0):
+        raise gr.Error("Upload at least one colored reference image, or enable the color library.")
+    params = ColorizeParams(
+        style=style,
+        steps=int(steps),
+        top_k=int(top_k),
+        seed=int(seed),
+        library_top_k=int(library_top_k),
+        background_pass=bool(background_pass),
+        super_resolution=bool(super_resolution),
+        chain_top_k=int(chain_top_k),
+    )
+    requested = time.time()
+    results, gpu_info, cached = run_batch(
+        [p for _, p in pages], [r for _, r in refs], params, library_sets, [c for _, c in chain]
+    )
+    returned = time.time()
+
+    out_dir = Path(tempfile.mkdtemp(prefix="colorized_"))
+    files, page_reports = [], []
+    for (name, src), (image, background, timings, info) in zip(pages, results, strict=True):
+        stem = Path(name).stem
+        if background is not None:
+            # Two-pass: characters from the series-guided pass, the rest from the library pass.
+            t = time.perf_counter()
+            mask = _segmenter().mask(image)
+            timings["segmentation_cpu"] = round(time.perf_counter() - t, 3)
+            info["character_fraction"] = round(float(mask.mean()), 3)
+            restore_original_detail(src, image, enhance).save(out_dir / f"{stem}_charpass.png")
+            Image.fromarray((mask * 255).astype("uint8")).save(out_dir / f"{stem}_mask.png")
+            files += [str(out_dir / f"{stem}_charpass.png"), str(out_dir / f"{stem}_mask.png")]
+            image = composite_passes(image, background, mask)
+        raw_path = out_dir / f"{stem}.png"
+        enhance_color(image, enhance).save(raw_path)
+        files.append(str(raw_path))
+        if preserve_detail:
+            detail_path = out_dir / f"{stem}_detail.png"
+            restore_original_detail(src, image, enhance).save(detail_path)
+            files.append(str(detail_path))
+        page_reports.append({"page": name, "timings": timings, **_name_retrieved(info, refs, library_sets)})
+
+    report = {
+        "backend": BACKEND.describe(),
+        "params": params.to_dict(),
+        "color_preset": {"name": color_preset, **enhance.to_dict()},
+        "library_sets": {name: len(LIBRARY[name]) for name in library_sets},
+        "pages": len(pages),
+        "references": len(refs),
+        # Wall time from requesting the GPU to getting results back: includes queueing and
+        # ZeroGPU acquisition. Quota is charged on effective GPU time, which is at least
+        # gpu_function_seconds; check the HF billing page for the authoritative number.
+        "request_to_return_seconds": round(returned - requested, 3),
+        "queue_and_acquire_seconds": round(gpu_info["gpu_entered_unix"] - requested, 3),
+        **{k: v for k, v in gpu_info.items() if k != "gpu_entered_unix"},
+        "requested_duration_seconds": _gpu_duration(pages, refs, params, library_sets, dict.fromkeys(cached), chain),
+        "chain_references": len(chain),
+        "library_index_cached": cached,
+        "page_reports": page_reports,
+    }
+    return files, json.dumps(report, indent=2)
+
+
+def register(gpu_concurrency_id: str) -> None:
+    """Hidden components + endpoint, inside the caller's `gr.Blocks` context."""
+    with gr.Column(visible=False):
+        page_files = gr.File(file_count="multiple")
+        reference_files = gr.File(file_count="multiple")
+        style = gr.Textbox(value="shadow")
+        steps = gr.Number(value=10, precision=0)
+        top_k = gr.Number(value=2, precision=0)
+        seed = gr.Number(value=0, precision=0)
+        preserve_detail = gr.Checkbox(value=True)
+        color_preset = gr.Textbox(value=DEFAULT_PRESET)
+        library_top_k = gr.Number(value=DEFAULT_LIBRARY_TOP_K, precision=0)
+        library_sets = gr.Dropdown(choices=list(LIBRARY), multiselect=True, value=list(SERIES_SAFE_SETS))
+        background_pass = gr.Checkbox(value=False)
+        super_resolution = gr.Checkbox(value=DEFAULT_SUPER_RESOLUTION)
+        chain_files = gr.File(file_count="multiple")
+        chain_top_k = gr.Number(value=1, precision=0)
+        api_key = gr.Textbox()
+        files = gr.File(file_count="multiple")
+        report = gr.Textbox()
+        run = gr.Button()
+    run.click(
+        colorize_pages,
+        inputs=[
+            page_files,
+            reference_files,
+            style,
+            steps,
+            top_k,
+            seed,
+            preserve_detail,
+            color_preset,
+            library_top_k,
+            library_sets,
+            background_pass,
+            super_resolution,
+            chain_files,
+            chain_top_k,
+            api_key,
+        ],  # fmt: skip
+        outputs=[files, report],
+        api_name="colorize_pages",
+        concurrency_limit=1,
+        concurrency_id=gpu_concurrency_id,
+    )
