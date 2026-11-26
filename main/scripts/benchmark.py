@@ -86,8 +86,10 @@ def main() -> None:
     )
     parser.add_argument("--no-detail", action="store_true", help="skip the original-detail variant")
     parser.add_argument("--color-preset", default="subtle", help="CPU color boost on the Space: off/subtle/medium")
-    parser.add_argument("--library-top-k", type=int, default=4, help="extra refs per quadrant from the color library")
-    parser.add_argument("--library-sets", nargs="*", default=["scenes", "people"], help="library set names")
+    parser.add_argument("--library-top-k", type=int, default=2, help="extra refs per quadrant from the color library")
+    parser.add_argument(
+        "--library-sets", nargs="*", help="library set names (default: scenes with refs, scenes+people without)"
+    )
     parser.add_argument("--background-pass", action="store_true", help="two-pass: library-only backgrounds")
     parser.add_argument("--quota-used-minutes", type=float, help="quota used per HF billing page, if you measured it")
     parser.add_argument("--out", type=Path, help="default output/benchmarks/<timestamp>")
@@ -99,6 +101,8 @@ def main() -> None:
 
     pages = collect_images(args.pages)[: args.limit]
     refs = collect_images(args.refs)
+    if args.library_sets is None:
+        args.library_sets = ["scenes"] if refs else ["scenes", "people"]
     if not pages or not (refs or (args.library_top_k and args.library_sets)):
         raise SystemExit(f"Found {len(pages)} pages and {len(refs)} references; need pages and refs or the library.")
 

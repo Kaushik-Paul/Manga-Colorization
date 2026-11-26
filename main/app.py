@@ -58,7 +58,10 @@ LIBRARY = load_library()  # module global: visible to the forked ZeroGPU worker,
 LIBRARY_EMB: dict = {}
 SEGMENTER = CharacterSegmenter()  # CPU (ONNX Runtime); used only for the two-pass background mode
 DEFAULT_TOP_K = 2
-DEFAULT_LIBRARY_TOP_K = 4  # "lib_heavy": preferred by the user in the 2026-11-26 review
+# 4 ("lib_heavy") looked most varied but let scene colors leak into characters (406030: hair turned
+# blue on one page, blue share 14% -> 35%); 2 matched cover-only on character colors.
+DEFAULT_LIBRARY_TOP_K = 2
+SERIES_SAFE_SETS = ("scenes",)  # with series refs, never let generic characters steer character colors
 
 
 def _gpu_duration(pages, references, params, library_sets=(), library_embs=None) -> int:
@@ -106,6 +109,21 @@ def _colorize_on_gpu(
     return [(r.image, r.background, r.timings, r.info) for r in results], gpu_info, new_embs
 
 
+def _name_retrieved(info: dict, refs, library_sets) -> dict:
+    """Replace retrieved patch indices with readable source names (5 patches per image)."""
+    library = [img for name in library_sets for img in LIBRARY[name]]
+    sources = {
+        "retrieved_per_quadrant": [name for name, _ in refs],
+        "library_retrieved_per_quadrant": [img.info.get("library_name", "?") for img in library],
+        "background_retrieved_per_quadrant": [img.info.get("library_name", "?") for img in library],
+    }
+    out = dict(info)
+    for key, names in sources.items():
+        if key in out:
+            out[key] = [[f"{names[j // 5]}#{j % 5}" if j // 5 < len(names) else j for j in q] for q in out[key]]
+    return out
+
+
 def _open(files) -> list[tuple[str, Image.Image]]:
     out = []
     for f in files or []:
@@ -142,7 +160,9 @@ def colorize_pages(
     if color_preset not in PRESETS:
         raise gr.Error(f"Unknown color preset {color_preset!r}; choose one of {sorted(PRESETS)}.")
     enhance = PRESETS[color_preset]
-    library_sets = tuple(library_sets if library_sets is not None else LIBRARY)
+    if library_sets is None:  # default: scenes only when the series has refs; everything when it has none
+        library_sets = [s for s in SERIES_SAFE_SETS if s in LIBRARY] if refs else list(LIBRARY)
+    library_sets = tuple(library_sets)
     unknown = sorted(set(library_sets) - set(LIBRARY))
     if unknown:
         raise gr.Error(f"Unknown library sets {unknown}; available: {sorted(LIBRARY)}.")
@@ -187,7 +207,7 @@ def colorize_pages(
             detail_path = out_dir / f"{stem}_detail.png"
             restore_original_detail(src, image, enhance).save(detail_path)
             files.append(str(detail_path))
-        page_reports.append({"page": name, "timings": timings, **info})
+        page_reports.append({"page": name, "timings": timings, **_name_retrieved(info, refs, library_sets)})
 
     report = {
         "backend": BACKEND.describe(),
@@ -242,7 +262,10 @@ def build_ui() -> gr.Blocks:
                         value=False, label="Two-pass backgrounds (experimental, ~2x GPU)",
                         info="Characters from your references, backgrounds from a library-only pass",
                     )
-                    library_sets = gr.CheckboxGroup(list(LIBRARY), value=list(LIBRARY), label="Library sets")
+                    library_sets = gr.CheckboxGroup(
+                        list(LIBRARY), value=[s for s in SERIES_SAFE_SETS if s in LIBRARY], label="Library sets",
+                        info="Use \"people\" only when there are no colored references",
+                    )
                 run = gr.Button("Colorize", variant="primary")
             with gr.Column():
                 outputs = gr.File(label="Results", file_count="multiple")
