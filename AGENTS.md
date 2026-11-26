@@ -16,7 +16,7 @@ pages a day.
 - **Runtime:** one Hugging Face ZeroGPU Space, `kaushikpaul/manga-colorization`
   (https://kaushikpaul-manga-colorization.hf.space). It is a Gradio 5.49.1 app, public, and
   every page and API sits behind a password.
-- **Storage:** the project's own GCS bucket, `manga-colorization-349605` (GCP project
+- **Storage:** the project's own GCS bucket, `manga-colorization` (GCP project
   `adept-fountain-349605`). All keys live under `colorization/`.
 
 ## Hard rules
@@ -100,7 +100,7 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 - **Space secrets:** `APP_PASSWORD`, `HF_TOKEN` (the owner's fine-grained token),
   `GCP_SERVICE_ACCOUNT_BASE64` and `GCP_BUCKET_NAME`. Optional variables are listed in
   `README.md` and `main/config.py`.
-- **GCS bucket:** `manga-colorization-349605`.
+- **GCS bucket:** `manga-colorization`.
   - us-east1, Standard class, uniform access, public access prevention.
   - Soft delete is off, because soft-deleted bytes are billed.
   - A lifecycle rule deletes objects after 30 days; the Library tab's countdown
