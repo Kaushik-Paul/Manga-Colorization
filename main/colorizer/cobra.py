@@ -309,8 +309,10 @@ class CobraColorizer:
             order = torch.argsort(sims, descending=True, dim=1)
             for i in range(4):
                 cond_refs[i] += [get_patch(j).resize((w // 2, h // 2)).convert("RGB") for j in order[i, :k].tolist()]
-            key = "top_similarity_per_quadrant" if name == "series" else f"{name}_top_similarity_per_quadrant"
-            info[key] = [round(s, 4) for s in sims.max(dim=1).values[:4].tolist()]
+            prefix = "" if name == "series" else f"{name}_"
+            info[f"{prefix}top_similarity_per_quadrant"] = [round(s, 4) for s in sims.max(dim=1).values[:4].tolist()]
+            # Patch indices actually used, for diagnosing color drift (which reference drove a region).
+            info[f"{prefix}retrieved_per_quadrant"] = order[:4, :k].tolist()
         return cond_refs, info
 
     # ---- diffusion + guided super-resolution (upstream: second half of colorize_image) ----
