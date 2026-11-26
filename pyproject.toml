@@ -31,4 +31,4 @@ extend-exclude = ["main/vendor", "main/colorizer/cobra_utils.py"]
 select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
-"main/ui_assets.py" = ["E501"]  # CSS inside a Python string
+"main/ui/assets.py" = ["E501"]  # CSS inside a Python string
