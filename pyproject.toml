@@ -11,10 +11,17 @@ dependencies = [
     "Pillow>=10.0",
     "numpy>=1.26",
     "python-dotenv>=1.0",
+    "google-cloud-storage>=2.18",
 ]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 120
