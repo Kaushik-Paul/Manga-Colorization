@@ -88,6 +88,7 @@ def main() -> None:
     parser.add_argument("--color-preset", default="subtle", help="CPU color boost on the Space: off/subtle/medium")
     parser.add_argument("--library-top-k", type=int, default=4, help="extra refs per quadrant from the color library")
     parser.add_argument("--library-sets", nargs="*", default=["scenes", "people"], help="library set names")
+    parser.add_argument("--background-pass", action="store_true", help="two-pass: library-only backgrounds")
     parser.add_argument("--quota-used-minutes", type=float, help="quota used per HF billing page, if you measured it")
     parser.add_argument("--out", type=Path, help="default output/benchmarks/<timestamp>")
     args = parser.parse_args()
@@ -126,6 +127,7 @@ def main() -> None:
                 args.color_preset,
                 args.library_top_k,
                 args.library_sets,
+                args.background_pass,
                 api_name="/colorize_pages",
             )
         except Exception as exc:  # keep going; failures are part of the measurement
@@ -142,7 +144,7 @@ def main() -> None:
             src = Path(f if isinstance(f, str) else f["path"])
             dest = out / "colored" / src.name
             shutil.copy(src, dest)
-            if args.chain and not dest.stem.endswith("_detail"):
+            if args.chain and not dest.stem.endswith(("_detail", "_mask", "_charpass")):
                 chain_refs.append(dest)
         print(
             f"chunk {i}: {len(chunk)} pages, gpu {report['gpu_function_seconds']}s, "
@@ -159,7 +161,7 @@ def main() -> None:
             k: getattr(args, k)
             for k in (
                 "style", "steps", "top_k", "seed", "chunk_size", "chain",
-                "color_preset", "library_top_k", "library_sets",
+                "color_preset", "library_top_k", "library_sets", "background_pass",
             )
         },
         "pages_requested": len(pages),

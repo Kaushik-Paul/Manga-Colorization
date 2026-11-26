@@ -101,3 +101,13 @@ def restore_original_detail(source: Image.Image, colored: Image.Image, opts: Col
         y = y + opts.shading * colored_mask * (model_low - src_low)
     ycc[..., 0] = y
     return _to_rgb(_enhance(ycc, opts))
+
+
+def composite_passes(
+    character: Image.Image, background: Image.Image, mask: np.ndarray, grow: int = 7, feather: float = 4.0
+) -> Image.Image:
+    """Characters from the series-guided pass, everything else from the library pass.
+    The mask is grown slightly so character edges stay in the character pass, then feathered."""
+    m = Image.fromarray((np.clip(mask, 0, 1) * 255).astype(np.uint8)).resize(character.size, Image.BILINEAR)
+    m = m.filter(ImageFilter.MaxFilter(grow)).filter(ImageFilter.GaussianBlur(feather))
+    return Image.composite(character.convert("RGB"), background.convert("RGB").resize(character.size), m)

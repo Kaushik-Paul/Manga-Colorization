@@ -377,6 +377,10 @@ class CobraColorizer:
         use_library = bool(library) and params.library_top_k > 0
         if not references and not use_library:
             raise ValueError("Cobra needs colored reference images, or the color library enabled.")
+        if params.background_pass and not library:
+            raise ValueError("background_pass needs the color library.")
+        if params.background_pass and library_emb is None and not use_library:
+            library_emb = self.index_library(library)
         models = self.styles[params.style]
         index_cache: dict[tuple[int, int], tuple] = {}
         results: list[PageResult] = []
@@ -425,11 +429,24 @@ class CobraColorizer:
             image = self._super_resolve(models, low, sketch, resolution)
             sync()
             timings["super_resolution"] = time.perf_counter() - t
+
+            background = None
+            if params.background_pass:
+                t = time.perf_counter()
+                bg_pool = [("background", _library_patch_getter(library, resolution), library_emb,
+                            params.background_top_k)]
+                bg_refs, bg_info = self._retrieve(page, bg_pool, resolution)
+                retrieval_info.update(bg_info)
+                low_bg = self._generate(models, sketch, bg_refs, resolution, params)
+                background = self._super_resolve(models, low_bg, sketch, resolution)
+                sync()
+                timings["background_pass"] = time.perf_counter() - t
             timings["page_total"] = sum(timings.values())
 
             results.append(
                 PageResult(
                     image=image,
+                    background=background,
                     timings={k: round(v, 3) for k, v in timings.items()},
                     info={
                         "model_resolution": list(resolution),

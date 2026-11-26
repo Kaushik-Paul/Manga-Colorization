@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw
 HUE_BINS = 24
 COLORED_CHROMA = 10.0  # YCbCr chroma above which a pixel counts as colored
 PANEL_HEIGHT = 1100
+DEBUG_SUFFIXES = ("_mask", "_charpass")  # two-pass debug outputs, not final pages
 
 
 def variety(img: Image.Image) -> dict:
@@ -47,6 +48,8 @@ def outputs(run: Path) -> dict[str, Path]:
     colored = run / "colored"
     found: dict[str, Path] = {}
     for f in sorted(colored.glob("*.png")):
+        if f.stem.endswith(DEBUG_SUFFIXES):
+            continue
         stem = f.stem.removesuffix("_detail")
         if f.stem.endswith("_detail") or stem not in found:
             found[stem] = f
