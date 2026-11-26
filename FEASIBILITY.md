@@ -132,3 +132,31 @@ anime-seg classed 53–93 % of most test pages as character (close-up panels), s
 pass recolors little. Off by default pending visual review:
 `output/benchmarks/compare_two_pass_{273529,406030}/` (single | two-pass) and the
 `_mask` files in `output/benchmarks/lib_*_H_two_pass/colored/`.
+
+## 7. Performance (2026-11-26)
+
+Per-page GPU time with the current defaults (cover top-k 2 + scene library 2, cached library
+index) breaks down as roughly diffusion 2.8 s, guided super-resolution 1.3 s, retrieval 0.3 s,
+line extraction 0.2 s, plus 0.4 s per call to embed the series references. Attention already
+runs through PyTorch SDPA.
+
+**Guided super-resolution is now skipped by default.** It only sharpens Cobra's raw output. The
+product output (`_detail`) takes line art, text and screentone from the source page and only
+chroma plus blurred shading from the model, so SR barely reaches it. Same 4 pages × 2 archives,
+same seed (`output/benchmarks/perf_{406030,273529}_{sr,nosr}`, sheets in
+`output/benchmarks/compare_sr_*`):
+
+| | SR on | SR off |
+|---|---|---|
+| GPU s per 4-page call (273529, warm) | 17.2 | 11.5 (−33 %) |
+| median page s (406030 / 273529) | 4.06 / 3.88 | 2.88 / 2.66 |
+| `_detail` difference | — | PSNR 40.7–45.0 dB, mean ΔCb/ΔCr < 1 (of 255) |
+| chroma / hue entropy (406030) | 11.12 / 2.29 | 11.06 / 2.34 |
+
+No visible difference even at 2× zoom on the most-changed region
+(`compare_sr_406030/010_zoom_worst.jpg`). Daily capacity rises from ~540 to ~800 pages of
+GPU-function time (the quota counts somewhat more than that).
+
+Not pursued: fewer diffusion steps (changes the output), `torch.compile`/AoT (compile time comes
+out of the same quota on every Space restart; gain unproven on this fork), batching pages
+through the DiT (already ~10k tokens per page, unlikely to help on a MIG slice).
