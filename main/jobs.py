@@ -331,6 +331,9 @@ class Budget:
             data = {"calls": list(self._calls)}
         write_json(self.storage, self.key, data)
 
+    def refresh(self) -> None:
+        """Interface parity with `main.quota.HubQuota` (nothing to re-read here)."""
+
     def wait_needed(self, next_call: float, now: float | None = None) -> float:
         """Seconds until `next_call` more seconds fit under the limit (0 = go ahead)."""
         now = time.time() if now is None else now
@@ -436,6 +439,8 @@ class Worker:
     def _run(self, job_id: str) -> None:
         store, layout = self.store, self.store.layout
         job = store.update(job_id, persist=True, status=PREPARING, message="Preparing pages", wait_until=None)
+        if self.budget:
+            self.budget.refresh()  # fresh quota numbers before the first GPU call
         ws = self.workspace(job_id)
         (ws / "pages").mkdir(parents=True, exist_ok=True)
         source = ws / "source.zip"
@@ -502,6 +507,8 @@ class Worker:
         store.update(job_id, persist=True, status=PACKAGING, message="Building the colored archive")
         size = self._package(job, source, by_index)
         store.storage.delete_prefix(layout.chunks(job_id))
+        if self.budget:
+            self.budget.refresh()  # and right after the last one, so the UI shows what's left
         note = f" ({len(failed)} pages left uncolored after errors)" if failed else ""
         store.update(
             job_id,
