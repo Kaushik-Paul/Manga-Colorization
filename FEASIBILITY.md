@@ -86,3 +86,30 @@ billing page before relying on it (T3).
 | T2 | 2026-11-26 | **PASS (speed)**, quality review pending | 3 user archives × 4 pages, 1 GPU call each, only the colored cover as reference: 12/12 pages succeeded, 3.67–3.97 s GPU/page, peak VRAM 13.3 GB. Output 1008×1440 (raw) or full source res (`_detail`). Reference similarity 0.43–0.71 (vs 0.80–0.83 on the example): a single cover is a thin reference set. |
 | T3 | | NOT_RUN | |
 | T4 | 2026-11-26 | **PASS (speed + retrieval)**, visual consistency review pending | 20 consecutive pages (archive 659459, cover as the only seed reference), 5 calls × 4 pages, with and without `--chain`. 40/40 pages succeeded. No chain: 4.05 s GPU/page, mean reference similarity 0.61. Chain: 4.2 s GPU/page, mean similarity 0.73 overall and 0.77–0.80 from chunk 2 on (comparable to the upstream example's 0.80–0.83). Cost to fix later: re-indexing the growing reference set rose from 0.4 s to 2.1 s per call, so cache embeddings by content hash and cap the set. Outputs: `output/benchmarks/t4_659459_{nochain,chain}/`. |
+
+## 6. Color depth and variety (2026-11-26)
+
+User review of T2: the `_detail` output (source luma + model chroma) is preferred over raw,
+but colors looked faded and every background took the cover's palette.
+
+**Depth:** CPU post-process presets (`main/colorizer/postprocess.py`), no GPU cost. The user
+picked `subtle` (mean chroma +45 %, luma −3 %); it is now the default.
+
+**Variety:** Cobra copies colors from the most similar reference patches, so with only a cover
+as reference everything inherits the cover's palette. We generated a generic color library
+(40 people-free scenes + 16 generic characters, FLUX.2 [klein] 4B, 82 s GPU once) and added it
+as a second retrieval pool. Four pages each from two multi-character archives:
+
+| Variant | 273529 chroma / hues / entropy | 406030 chroma / hues / entropy | GPU s/page |
+|---|---|---|---|
+| A: cover only (top-k 3) | 10.6 / 6.50 / 2.37 | 12.8 / 5.00 / 2.28 | 4.2–4.4 |
+| B: cover + scenes (library 2) | 11.5 / 6.00 / 2.46 | 12.1 / 5.25 / 2.30 | 5.5–5.7 |
+| E: cover top-k 2 + library 4 | 12.4 / 6.00 / 2.28 | 11.3 / 6.00 / 2.36 | 6.2–6.3 |
+| F: library only (no cover) | 15.2 / 7.25 / 2.73 | 8.5 / 5.25 / 2.08 | 5.7–6.0 |
+
+Archive 335992 has no color pages; library-only + chaining colorized 8/8 pages (chroma 19.9).
+
+Findings: the library helps modestly and inconsistently, because Cobra favors its closest
+match (series similarity 0.72 vs library 0.55–0.58). The extra cost is almost entirely
+re-indexing the library in every call (6.7 s per resolution), which caching removes.
+Visual review pending: `output/benchmarks/compare_library_{273529,406030}/`.
