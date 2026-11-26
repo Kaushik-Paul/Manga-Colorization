@@ -88,7 +88,7 @@ manga-colorization/
 │   ├── ui_render.py / ui_assets.py   # Job cards, status bar, theme, CSS, page script
 │   ├── colorizer/              # Cobra backend, post-processing, color library
 │   ├── vendor/diffusers/       # Cobra's diffusers fork (Apache-2.0)
-│   └── scripts/                # deploy, benchmark, compare, ui_dev, library generation
+│   └── scripts/                # deploy, benchmark, compare, ui_dev
 ├── tests/                      # pytest (CPU only, no model)
 └── AGENTS.md                   # Guide for coding agents (CLAUDE.md imports it)
 ```
