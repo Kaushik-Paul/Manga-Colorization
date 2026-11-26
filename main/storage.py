@@ -23,6 +23,7 @@ import logging
 import shutil
 import time
 import unicodedata
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Protocol
@@ -56,6 +57,13 @@ def content_disposition(file_name: str) -> str:
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(file_name, safe='')}"
 
 
+@dataclass(frozen=True)
+class ObjectInfo:
+    key: str
+    size: int
+    created: float  # unix time
+
+
 class Storage(Protocol):
     prefix: str
 
@@ -64,6 +72,7 @@ class Storage(Protocol):
     def write_bytes(self, key: str, data: bytes, content_type: str | None = None) -> None: ...
     def read_bytes(self, key: str) -> bytes | None: ...
     def list(self, prefix: str) -> list[str]: ...
+    def list_objects(self, prefix: str) -> list[ObjectInfo]: ...
     def size(self, key: str) -> int | None: ...
     def delete_prefix(self, prefix: str) -> int: ...
     def download_url(self, key: str, file_name: str, ttl: timedelta) -> str: ...
@@ -150,6 +159,13 @@ class LocalStorage:
         root = self.root.resolve()
         return sorted(p.resolve().relative_to(root).as_posix() for p in base.rglob("*") if p.is_file())
 
+    def list_objects(self, prefix: str) -> list[ObjectInfo]:
+        out = []
+        for key in self.list(prefix):
+            st = self._path(key).stat()
+            out.append(ObjectInfo(key, st.st_size, st.st_mtime))
+        return out
+
     def size(self, key: str) -> int | None:
         path = self._path(key)
         return path.stat().st_size if path.is_file() else None
@@ -213,6 +229,15 @@ class GCSStorage:
 
     def list(self, prefix: str) -> list[str]:
         return sorted(b.name for b in self._client.list_blobs(self._bucket, prefix=prefix))
+
+    def list_objects(self, prefix: str) -> list[ObjectInfo]:
+        return sorted(
+            (
+                ObjectInfo(b.name, b.size or 0, b.time_created.timestamp() if b.time_created else 0.0)
+                for b in self._client.list_blobs(self._bucket, prefix=prefix)
+            ),
+            key=lambda o: o.key,
+        )
 
     def size(self, key: str) -> int | None:
         blob = self._bucket.get_blob(key)

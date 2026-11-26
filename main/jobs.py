@@ -135,6 +135,19 @@ def quota_retry_after(message: str) -> float | None:
     return None
 
 
+@dataclass
+class LibraryItem:
+    job_id: str
+    name: str
+    key: str
+    size: int
+    created: float
+    job_status: str | None  # None: no job record (only the files are left)
+
+
+JOB_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+
+
 def new_job_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(3)
 
@@ -266,6 +279,28 @@ class JobStore:
             if job.status in ACTIVE - {QUEUED, WAITING_QUOTA}:
                 raise ValueError("Cancel the job before deleting it.")
             del self._jobs[job_id]
+        for prefix in self.layout.job_prefixes(job_id):
+            self.storage.delete_prefix(prefix)
+
+    def library(self) -> list[LibraryItem]:
+        """Every colored archive actually in storage (one listing), newest first. Includes
+        archives whose job record is gone, so nothing in the bucket is invisible."""
+        items = []
+        for obj in self.storage.list_objects(f"{self.layout.prefix}/colored/"):
+            parts = obj.key.split("/")
+            if len(parts) < 3 or not JOB_ID_RE.match(parts[-2]):
+                continue
+            job = self.get(parts[-2])
+            items.append(LibraryItem(parts[-2], parts[-1], obj.key, obj.size, obj.created, job.status if job else None))
+        return sorted(items, key=lambda i: -i.created)
+
+    def delete_stored(self, job_id: str) -> None:
+        """Delete a job and all its files, or just the files if the job record is gone."""
+        if not JOB_ID_RE.match(job_id):
+            raise ValueError("Not a job id.")
+        if self.get(job_id):
+            self.delete(job_id)
+            return
         for prefix in self.layout.job_prefixes(job_id):
             self.storage.delete_prefix(prefix)
 
