@@ -1,6 +1,6 @@
 # Feasibility: model choice and test protocol
 
-**Date:** 2026-11-26 · **Status:** Cobra runs on ZeroGPU (T1, T2 pass on speed); quality review and consistency test (T4) in progress. All inference runs on ZeroGPU, never locally.
+**Date:** 2026-11-26 · **Status:** Cobra runs on ZeroGPU at ~4 s/page (T1, T2, T4 pass on speed); human review of output quality and cross-page consistency pending. All inference runs on ZeroGPU, never locally.
 This document supersedes the model choice in `PLAN.md` (which assumed ColorFlow). The rest of
 `PLAN.md` (job engine, ZIP contract, test suites) still applies, with the backend swapped.
 
@@ -76,7 +76,7 @@ Total: under about 25 min, i.e. within one day's quota.
 
 ## 5. Results
 
-Throughput so far: **~4 s of GPU per page** (batched 4 per call) → 200 pages ≈ 13–14 GPU-minutes,
+Throughput so far (≈ 4.3 GPU-minutes spent on all tests today): **~4 s of GPU per page** (batched 4 per call) → 200 pages ≈ 13–14 GPU-minutes,
 about a third of the daily 40-minute quota, *if* charged time ≈ function time. Confirm against the
 billing page before relying on it (T3).
 
@@ -85,4 +85,4 @@ billing page before relying on it (T3).
 | T1 | 2026-11-26 | **PASS** | Space `kaushikpaul/manga-colorization-probe` (private) builds with torch 2.8.0 / py3.12 / gradio 5.49.1. Cobra example page, cold + warm calls: 5.0 / 5.4 s GPU-function time, 1.3–1.7 s queue+acquire, 13.2 GB peak VRAM on `RTX PRO 6000 Blackwell MIG 2g.48gb`. Stage split: diffusion 2.8 s, guided SR 1.3 s, reference index 0.7 s, retrieval 0.2 s, line extraction 0.1 s. Visual: main character colors follow references; some slips (one cloak blue→green, ice effect turned fire-colored, background tone). |
 | T2 | 2026-11-26 | **PASS (speed)**, quality review pending | 3 user archives × 4 pages, 1 GPU call each, only the colored cover as reference: 12/12 pages succeeded, 3.67–3.97 s GPU/page, peak VRAM 13.3 GB. Output 1008×1440 (raw) or full source res (`_detail`). Reference similarity 0.43–0.71 (vs 0.80–0.83 on the example): a single cover is a thin reference set. |
 | T3 | | NOT_RUN | |
-| T4 | | NOT_RUN | |
+| T4 | 2026-11-26 | **PASS (speed + retrieval)**, visual consistency review pending | 20 consecutive pages (archive 659459, cover as the only seed reference), 5 calls × 4 pages, with and without `--chain`. 40/40 pages succeeded. No chain: 4.05 s GPU/page, mean reference similarity 0.61. Chain: 4.2 s GPU/page, mean similarity 0.73 overall and 0.77–0.80 from chunk 2 on (comparable to the upstream example's 0.80–0.83). Cost to fix later: re-indexing the growing reference set rose from 0.4 s to 2.1 s per call, so cache embeddings by content hash and cap the set. Outputs: `output/benchmarks/t4_659459_{nochain,chain}/`. |
