@@ -41,18 +41,24 @@ Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
 
 from main.colorizer.base import ColorizeParams  # noqa: E402
 from main.colorizer.cobra import CobraColorizer  # noqa: E402
+from main.colorizer.library import load_library  # noqa: E402
 from main.colorizer.postprocess import DEFAULT_PRESET, PRESETS, enhance_color, restore_original_detail  # noqa: E402
 
 BACKEND = CobraColorizer()  # loads all weights at startup (CPU side on ZeroGPU)
+LIBRARY = load_library()  # module global: visible to the forked ZeroGPU worker, never pickled per call
 
 
-def _gpu_duration(pages, references, params) -> int:
+def _gpu_duration(pages, references, params, library_sets=()) -> int:
     estimate = settings.gpu_base_seconds + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
+    if library_sets and params.library_top_k > 0:
+        estimate += 10  # indexing the library (CLIP) once per page resolution
     return int(min(settings.gpu_max_duration, max(20, estimate)))
 
 
 @spaces.GPU(duration=_gpu_duration)
-def _colorize_on_gpu(pages: list[Image.Image], references: list[Image.Image], params: ColorizeParams):
+def _colorize_on_gpu(
+    pages: list[Image.Image], references: list[Image.Image], params: ColorizeParams, library_sets: tuple[str, ...] = ()
+):
     """Only CUDA work happens here. Inputs/outputs are PIL images and plain dicts
     (picklable, CPU-side) so nothing CUDA crosses the ZeroGPU process boundary."""
     import torch
@@ -61,7 +67,8 @@ def _colorize_on_gpu(pages: list[Image.Image], references: list[Image.Image], pa
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     t = time.perf_counter()
-    results = BACKEND.colorize_batch(pages, references, params)
+    library = [img for name in library_sets for img in LIBRARY.get(name, [])]
+    results = BACKEND.colorize_batch(pages, references, params, library=library or None)
     gpu_info = {
         "gpu_entered_unix": entered,
         "gpu_function_seconds": round(time.perf_counter() - t, 3),
@@ -83,7 +90,16 @@ def _open(files) -> list[tuple[str, Image.Image]]:
 
 
 def colorize_pages(
-    page_files, reference_files, style, steps, top_k, seed, preserve_detail, color_preset=DEFAULT_PRESET
+    page_files,
+    reference_files,
+    style,
+    steps,
+    top_k,
+    seed,
+    preserve_detail,
+    color_preset=DEFAULT_PRESET,
+    library_top_k=0,
+    library_sets=None,
 ):
     """API: /colorize_pages. Returns (output files, JSON report string)."""
     pages = _open(page_files)
@@ -100,9 +116,15 @@ def colorize_pages(
     if color_preset not in PRESETS:
         raise gr.Error(f"Unknown color preset {color_preset!r}; choose one of {sorted(PRESETS)}.")
     enhance = PRESETS[color_preset]
-    params = ColorizeParams(style=style, steps=int(steps), top_k=int(top_k), seed=int(seed))
+    library_sets = tuple(library_sets or ())
+    unknown = sorted(set(library_sets) - set(LIBRARY))
+    if unknown:
+        raise gr.Error(f"Unknown library sets {unknown}; available: {sorted(LIBRARY)}.")
+    params = ColorizeParams(
+        style=style, steps=int(steps), top_k=int(top_k), seed=int(seed), library_top_k=int(library_top_k)
+    )
     requested = time.time()
-    results, gpu_info = _colorize_on_gpu([p for _, p in pages], [r for _, r in refs], params)
+    results, gpu_info = _colorize_on_gpu([p for _, p in pages], [r for _, r in refs], params, library_sets)
     returned = time.time()
 
     out_dir = Path(tempfile.mkdtemp(prefix="colorized_"))
@@ -122,6 +144,7 @@ def colorize_pages(
         "backend": BACKEND.describe(),
         "params": params.to_dict(),
         "color_preset": {"name": color_preset, **enhance.to_dict()},
+        "library_sets": {name: len(LIBRARY[name]) for name in library_sets},
         "pages": len(pages),
         "references": len(refs),
         # Wall time from requesting the GPU to getting results back: includes queueing and
@@ -130,7 +153,7 @@ def colorize_pages(
         "request_to_return_seconds": round(returned - requested, 3),
         "queue_and_acquire_seconds": round(gpu_info["gpu_entered_unix"] - requested, 3),
         **{k: v for k, v in gpu_info.items() if k != "gpu_entered_unix"},
-        "requested_duration_seconds": _gpu_duration(pages, refs, params),
+        "requested_duration_seconds": _gpu_duration(pages, refs, params, library_sets),
         "page_reports": page_reports,
     }
     return files, json.dumps(report, indent=2)
@@ -160,13 +183,22 @@ def build_ui() -> gr.Blocks:
                     list(PRESETS), value=DEFAULT_PRESET, label="Color boost",
                     info="CPU post-process: richer, deeper colors (no extra GPU time)",
                 )
+                with gr.Row():
+                    library_top_k = gr.Slider(
+                        0, 10, value=0, step=1, label="Library refs per quadrant",
+                        info="Extra color variety from the generic scene library (0 = off)",
+                    )
+                    library_sets = gr.CheckboxGroup(list(LIBRARY), value=list(LIBRARY), label="Library sets")
                 run = gr.Button("Colorize", variant="primary")
             with gr.Column():
                 outputs = gr.File(label="Results", file_count="multiple")
                 report = gr.Code(label="Report", language="json")
         run.click(
             colorize_pages,
-            inputs=[page_files, reference_files, style, steps, top_k, seed, preserve_detail, color_preset],
+            inputs=[
+                page_files, reference_files, style, steps, top_k, seed, preserve_detail, color_preset,
+                library_top_k, library_sets,
+            ],
             outputs=[outputs, report],
             api_name="colorize_pages",
         )

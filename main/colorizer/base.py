@@ -17,6 +17,7 @@ class ColorizeParams:
     style: str = "shadow"  # "shadow" = grayscale/screentone manga, "line" = clean line art
     steps: int = 10
     top_k: int = 3  # reference patches retrieved per page quadrant (4 quadrants -> 4*top_k refs)
+    library_top_k: int = 0  # extra patches per quadrant from the generic color library (0 = off)
     seed: int = 0
 
     def to_dict(self) -> dict:
@@ -38,6 +39,11 @@ class ColorizationBackend(Protocol):
         pages: list[Image.Image],
         references: list[Image.Image],
         params: ColorizeParams,
-    ) -> list[PageResult]: ...
+        library: list[Image.Image] | None = None,
+    ) -> list[PageResult]:
+        """`references`: colored images of this series (characters' colors come from here).
+        `library`: optional generic color library (e.g. people-free backgrounds) that adds
+        color variety; used only when `params.library_top_k > 0`."""
+        ...
 
     def describe(self) -> dict: ...
