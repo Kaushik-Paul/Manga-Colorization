@@ -18,6 +18,7 @@ class ColorizeParams:
     steps: int = 10
     top_k: int = 2  # reference patches retrieved per page quadrant (4 quadrants -> 4*top_k refs)
     library_top_k: int = 2  # extra patches per quadrant from the generic color library (0 = off)
+    chain_top_k: int = 1  # patches per quadrant from recently colorized pages (only if the caller passes any)
     # Second, library-only pass per page for backgrounds; the caller composites it behind the
     # characters of the first pass using a character mask. About doubles GPU time per page.
     background_pass: bool = False

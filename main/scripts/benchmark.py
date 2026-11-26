@@ -82,8 +82,9 @@ def main() -> None:
     parser.add_argument(
         "--chain",
         action="store_true",
-        help="add each chunk's colorized pages to the reference set for later chunks (consistency experiment)",
+        help="send the previous chunk's colorized pages as a separate chain pool (what the app does)",
     )
+    parser.add_argument("--chain-top-k", type=int, default=1, help="chain refs per quadrant")
     parser.add_argument("--no-detail", action="store_true", help="skip the original-detail variant")
     parser.add_argument("--color-preset", default="subtle", help="CPU color boost on the Space: off/subtle/medium")
     parser.add_argument("--library-top-k", type=int, default=2, help="extra refs per quadrant from the color library")
@@ -125,7 +126,7 @@ def main() -> None:
         try:
             files, report_json = client.predict(
                 [handle_file(str(p)) for p in chunk],
-                [handle_file(str(r)) for r in refs + chain_refs],
+                [handle_file(str(r)) for r in refs],
                 args.style,
                 args.steps,
                 args.top_k,
@@ -136,6 +137,8 @@ def main() -> None:
                 args.library_sets,
                 args.background_pass,
                 args.super_resolution,
+                [handle_file(str(r)) for r in chain_refs],
+                args.chain_top_k,
                 api_name="/colorize_pages",
             )
         except Exception as exc:  # keep going; failures are part of the measurement
@@ -145,20 +148,24 @@ def main() -> None:
         report = json.loads(report_json)
         report["client_wall_seconds"] = round(time.time() - t0, 3)
         report["chunk"] = i
-        report["reference_count_sent"] = len(refs) + len(chain_refs)
+        report["reference_count_sent"] = len(refs)
+        report["chain_count_sent"] = len(chain_refs)
+        next_chain: list[Path] = []
         calls.append(report)
 
         for f in files:
             src = Path(f if isinstance(f, str) else f["path"])
             dest = out / "colored" / src.name
             shutil.copy(src, dest)
-            if args.chain and not dest.stem.endswith(("_detail", "_mask", "_charpass")):
-                chain_refs.append(dest)
+            if args.chain and dest.stem.endswith("_detail"):
+                next_chain.append(dest)  # the final page (source line art + model color)
         print(
             f"chunk {i}: {len(chunk)} pages, gpu {report['gpu_function_seconds']}s, "
             f"queue+acquire {report['queue_and_acquire_seconds']}s, client {report['client_wall_seconds']}s, "
             f"vram {report.get('peak_vram_gb')} GB"
         )
+        if args.chain:
+            chain_refs = next_chain
 
     done_pages = sum(c["pages"] for c in calls)
     gpu_total = sum(c["gpu_function_seconds"] for c in calls)
@@ -168,7 +175,7 @@ def main() -> None:
         "params": {
             k: getattr(args, k)
             for k in (
-                "style", "steps", "top_k", "seed", "chunk_size", "chain",
+                "style", "steps", "top_k", "seed", "chunk_size", "chain", "chain_top_k",
                 "color_preset", "library_top_k", "library_sets", "background_pass", "super_resolution",
             )
         },
