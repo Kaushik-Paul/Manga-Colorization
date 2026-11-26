@@ -61,6 +61,9 @@ DEFAULT_TOP_K = 2
 # 4 ("lib_heavy") looked most varied but let scene colors leak into characters (406030: hair turned
 # blue on one page, blue share 14% -> 35%); 2 matched cover-only on character colors.
 DEFAULT_LIBRARY_TOP_K = 2
+# Guided SR only sharpens the raw output; `_detail` (the product output) takes line art from the source
+# page, and skipping SR changed it by PSNR 41-45 dB (not visible) while cutting GPU time per page ~30%.
+DEFAULT_SUPER_RESOLUTION = False
 SERIES_SAFE_SETS = ("scenes",)  # with series refs, never let generic characters steer character colors
 
 
@@ -146,6 +149,7 @@ def colorize_pages(
     library_top_k=DEFAULT_LIBRARY_TOP_K,
     library_sets=None,
     background_pass=False,
+    super_resolution=DEFAULT_SUPER_RESOLUTION,
 ):
     """API: /colorize_pages. Returns (output files, JSON report string)."""
     pages = _open(page_files)
@@ -177,6 +181,7 @@ def colorize_pages(
         seed=int(seed),
         library_top_k=int(library_top_k),
         background_pass=bool(background_pass),
+        super_resolution=bool(super_resolution),
     )
     requested = time.time()
     cached = {name: LIBRARY_EMB[name] for name in library_sets if name in LIBRARY_EMB}
@@ -266,6 +271,11 @@ def build_ui() -> gr.Blocks:
                         list(LIBRARY), value=[s for s in SERIES_SAFE_SETS if s in LIBRARY], label="Library sets",
                         info="Use \"people\" only when there are no colored references",
                     )
+                super_resolution = gr.Checkbox(
+                    value=DEFAULT_SUPER_RESOLUTION, label="Guided super-resolution (+~1.3 s GPU/page)",
+                    info="Only sharpens the raw output. The original-detail version takes its line art from the "
+                    "page and looks the same without it (PSNR 41-45 dB on 8 test pages)",
+                )
                 run = gr.Button("Colorize", variant="primary")
             with gr.Column():
                 outputs = gr.File(label="Results", file_count="multiple")
@@ -274,7 +284,7 @@ def build_ui() -> gr.Blocks:
             colorize_pages,
             inputs=[
                 page_files, reference_files, style, steps, top_k, seed, preserve_detail, color_preset,
-                library_top_k, library_sets, background_pass,
+                library_top_k, library_sets, background_pass, super_resolution,
             ],
             outputs=[outputs, report],
             api_name="colorize_pages",
