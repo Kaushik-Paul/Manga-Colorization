@@ -388,13 +388,3 @@ class CobraColorizer:
         if DEVICE == "cuda":
             torch.cuda.empty_cache()
         return results
-
-
-def restore_original_detail(source: Image.Image, colored: Image.Image) -> Image.Image:
-    """Keep the source page's luminance (line art, text, screentone) at full input
-    resolution and take only chroma from the model output. Cheap CPU post-process
-    aimed at the text/line fidelity criteria; evaluate it against the raw output."""
-    src = source.convert("L")
-    col = colored.convert("RGB").resize(src.size, Image.LANCZOS).convert("YCbCr")
-    _, cb, cr = col.split()
-    return Image.merge("YCbCr", (src, cb, cr)).convert("RGB")
