@@ -60,7 +60,8 @@ def _ycbcr(img: Image.Image) -> np.ndarray:
 
 
 def _to_rgb(ycc: np.ndarray) -> Image.Image:
-    return Image.fromarray(np.clip(ycc + 0.5, 0, 255).astype(np.uint8), "YCbCr").convert("RGB")
+    arr = np.ascontiguousarray(np.clip(ycc + 0.5, 0, 255).astype(np.uint8))
+    return Image.frombytes("YCbCr", (arr.shape[1], arr.shape[0]), arr.tobytes()).convert("RGB")
 
 
 def _enhance(ycc: np.ndarray, opts: ColorEnhance) -> np.ndarray:

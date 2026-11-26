@@ -1,0 +1,230 @@
+"""Job engine tests with a fake GPU (no model) and folder storage."""
+
+import io
+import zipfile
+
+import pytest
+from PIL import Image
+
+from main import jobs
+from main.jobs import Budget, GpuResult, JobOptions, JobStore, Worker, quota_retry_after
+from main.storage import LocalStorage
+
+NAME = "[Urakan] Tomo Mama Ijiri - Playing With Yuuko Mama [English].cbz"
+
+
+def _png(color: tuple[int, int, int], size=(120, 160)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _jpg(gray: int) -> bytes:
+    buf = io.BytesIO()
+    Image.new("L", (120, 160), gray).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def make_archive(path, n_gray=9, extra=True):
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("Chapter 1/1.png", _png((200, 40, 40)))  # colored cover
+        for i in range(2, n_gray + 2):
+            zf.writestr(f"Chapter 1/{i}.jpg", _jpg(100 + i))
+        if extra:
+            zf.writestr("ComicInfo.xml", "<ComicInfo/>")
+    return path
+
+
+class FakeGpu:
+    def __init__(self, fail_times=0, quota_error=None):
+        self.calls = []
+        self.fail_times = fail_times
+        self.quota_error = quota_error
+
+    def colorize(self, pages, references, chain, options):
+        self.calls.append({"pages": len(pages), "refs": len(references), "chain": len(chain)})
+        if self.quota_error:
+            raise RuntimeError(self.quota_error)
+        if self.fail_times:
+            self.fail_times -= 1
+            raise RuntimeError("transient")
+        return GpuResult(images=[Image.new("RGB", p.size, (30, 90, 200)) for p in pages], gpu_seconds=3.0)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs.time, "sleep", lambda s: None)
+    storage = LocalStorage(tmp_path / "bucket")
+    store = JobStore(storage)
+    return storage, store, tmp_path
+
+
+def run_all(store, gpu, tmp_path, **kw):
+    worker = Worker(store, gpu, tmp_path / "work", chunk_size=4, **kw)
+    while (job := store.next_runnable()) is not None:
+        worker.run_job(job.id)
+    return worker
+
+
+def test_full_job_keeps_name_entries_and_order(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip"), NAME, JobOptions(chain=True))
+    assert storage.list(f"colorization/raw/{job.id}/") == [f"colorization/raw/{job.id}/{NAME}"]
+    gpu = FakeGpu()
+    run_all(store, gpu, tmp)
+    done = store.get(job.id)
+    assert done.status == jobs.DONE, done.message
+    assert (done.total_pages, done.color_pages, done.to_color, done.done_pages) == (10, 1, 9, 9)
+    assert [c["pages"] for c in gpu.calls] == [4, 4, 1]
+    assert [c["chain"] for c in gpu.calls] == [0, 4, 4]  # previous call's pages
+    assert all(c["refs"] == 1 for c in gpu.calls)  # the colored cover
+
+    out = tmp / "out.zip"
+    storage.download_file(f"colorization/colored/{job.id}/{NAME}", out)
+    with zipfile.ZipFile(tmp / "upload.zip") as a, zipfile.ZipFile(out) as b:
+        assert [i.filename for i in a.infolist()] == [i.filename for i in b.infolist()]
+        assert b.read("Chapter 1/1.png") == a.read("Chapter 1/1.png")  # color page untouched
+        assert b.read("ComicInfo.xml") == b"<ComicInfo/>"
+        page = Image.open(io.BytesIO(b.read("Chapter 1/5.jpg")))
+        assert page.format == "JPEG" and page.size == (120, 160)
+        r, g, bl = page.convert("RGB").getpixel((60, 80))
+        assert bl > r  # got the model's color
+    assert storage.list(f"colorization/jobs/{job.id}/chunks/") == []  # checkpoints cleaned up
+    assert store.download_url(job.id).startswith("file://")
+
+
+def test_resume_skips_finished_calls(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip"), NAME, JobOptions(chain=True))
+    worker = Worker(store, FakeGpu(), tmp / "work", chunk_size=4)
+    # Simulate a crash after the first call: run, then remove the later checkpoints + local state.
+    worker.run_job(job.id)
+    assert store.get(job.id).status == jobs.DONE
+    store.update(job.id, persist=True, status=jobs.RUNNING)  # pretend it was mid-run
+    # Re-create a partial state: only chunk 0 in storage, nothing local.
+    storage.write_bytes(f"colorization/jobs/{job.id}/chunks/00000.zip", _chunk_zip(worker, job))
+    import shutil
+
+    shutil.rmtree(tmp / "work")
+    fresh = JobStore(storage)
+    fresh.load()
+    assert fresh.get(job.id).status == jobs.QUEUED  # running jobs resume after restart
+    gpu = FakeGpu()
+    run_all(fresh, gpu, tmp)
+    assert [c["pages"] for c in gpu.calls] == [4, 1]  # chunk 0 not recomputed
+    assert gpu.calls[0]["chain"] == 4  # chain restored from the checkpoint
+    assert fresh.get(job.id).status == jobs.DONE
+
+
+def _chunk_zip(worker, job):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for i in range(2, 6):
+            zf.writestr(f"{i:05d}.jpg", _jpg(50))
+    return buf.getvalue()
+
+
+def test_transient_errors_retry_then_keep_pages(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=2), NAME, JobOptions())
+    run_all(store, FakeGpu(fail_times=2), tmp)
+    assert store.get(job.id).status == jobs.DONE
+    assert store.get(job.id).failed_pages == []
+
+    job2 = store.create(make_archive(tmp / "upload2.zip", n_gray=2), "b.zip", JobOptions())
+    run_all(store, FakeGpu(fail_times=5), tmp)
+    done = store.get(job2.id)
+    assert done.status == jobs.DONE and len(done.failed_pages) == 2  # kept uncolored, never dropped
+
+
+def test_quota_error_waits(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=2), NAME, JobOptions())
+    msg = "You have exceeded your Pro ZeroGPU quota (30s requested vs. 2s left). Try again in 3:20:05"
+    worker = Worker(store, FakeGpu(quota_error=msg), tmp / "work")
+    worker.run_job(job.id)
+    waiting = store.get(job.id)
+    assert waiting.status == jobs.WAITING_QUOTA
+    assert 3 * 3600 + 20 * 60 < waiting.wait_until - waiting.updated < 3 * 3600 + 21 * 60 + 5
+    assert store.next_runnable() is None
+    assert store.next_runnable(now=waiting.wait_until + 1).id == job.id
+
+
+def test_budget_guard(env):
+    storage, store, tmp = env
+    budget = Budget(storage, limit_seconds=10, per_call_overhead=0)
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=16), NAME, JobOptions())
+    worker = Worker(store, FakeGpu(), tmp / "work", budget=budget, estimate_call_seconds=3)
+    worker.run_job(job.id)
+    waiting = store.get(job.id)
+    assert waiting.status == jobs.WAITING_QUOTA and waiting.done_pages == 12  # 3 calls fit (9 s), the 4th not
+    assert Budget(storage, 10).used() == pytest.approx(9)  # persisted
+
+
+def test_budget_wait_math(tmp_path):
+    b = Budget(LocalStorage(tmp_path), limit_seconds=10, per_call_overhead=0)
+    b.record(6, now=0)
+    b.record(4, now=100)
+    assert b.wait_needed(3, now=200) == pytest.approx(86400 - 200 + 1)
+    assert b.wait_needed(0, now=200) == 0
+
+
+def test_chain_off_by_default(env):
+    storage, store, tmp = env
+    store.create(make_archive(tmp / "upload.zip"), NAME, JobOptions())
+    gpu = FakeGpu()
+    run_all(store, gpu, tmp)
+    assert [c["chain"] for c in gpu.calls] == [0, 0, 0]
+
+
+def test_rejects_bad_uploads(env):
+    storage, store, tmp = env
+    bad = tmp / "x.zip"
+    bad.write_bytes(b"not a zip")
+    with pytest.raises(ValueError):
+        store.create(bad, "x.zip", JobOptions())
+    with pytest.raises(ValueError):
+        store.create(make_archive(tmp / "ok.zip"), "notes.txt", JobOptions())
+    empty = tmp / "empty.zip"
+    with zipfile.ZipFile(empty, "w") as zf:
+        zf.writestr("readme.txt", "hi")
+    with pytest.raises(ValueError):
+        store.create(empty, "empty.zip", JobOptions())
+
+
+def test_all_color_archive_fails_cleanly(env):
+    storage, store, tmp = env
+    path = tmp / "color.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("1.png", _png((200, 40, 40)))
+    job = store.create(path, "color.zip", JobOptions())
+    run_all(store, FakeGpu(), tmp)
+    assert store.get(job.id).status == jobs.FAILED
+    assert "already in color" in store.get(job.id).message
+
+
+def test_cancel_and_retry(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip"), NAME, JobOptions())
+    store.cancel(job.id)
+    assert store.get(job.id).status == jobs.CANCELLED
+    store.retry(job.id)
+    assert store.get(job.id).status == jobs.QUEUED
+    run_all(store, FakeGpu(), tmp)
+    assert store.get(job.id).status == jobs.DONE
+    store.delete(job.id)
+    assert store.get(job.id) is None
+    assert storage.list(f"colorization/raw/{job.id}/") == []
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("You have exceeded your Pro ZeroGPU quota (60s requested vs. 10s left). Try again in 0:05:00", 330),
+        ("You have exceeded your ZeroGPU quota. Try again in 1 day, 2:00:00", 86400 + 7200 + 30),
+        ("Space app has reached its GPU limit.", 300),
+        ("CUDA out of memory", None),
+    ],
+)
+def test_quota_message_parsing(message, expected):
+    assert quota_retry_after(message) == expected
