@@ -20,6 +20,7 @@ import os
 import random
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -153,6 +154,20 @@ class _StyleModels:
     gsrp: MultiHiddenResNetModel  # guided super-resolution head
 
 
+LIBRARY_CANONICAL_RES = (704, 1024)  # library images are generated at this aspect
+LIBRARY_PATCHES_PER_IMAGE = 5  # full image + 2x2 overlapping crops (process_image_ref_varres)
+
+
+def _library_patch_getter(library: list[Image.Image], resolution: tuple[int, int]) -> Callable[[int], Image.Image]:
+    """Build only the retrieved library patches, at the page's resolution."""
+    w, h = resolution
+
+    def get(j: int) -> Image.Image:
+        image = process_image(library[j // LIBRARY_PATCHES_PER_IMAGE], w, h)
+        return process_image_ref_varres(image, w, h)[j % LIBRARY_PATCHES_PER_IMAGE].convert("RGB")
+
+    return get
+
 class CobraColorizer:
     name = "cobra"
 
@@ -275,8 +290,9 @@ class CobraColorizer:
         patches = [p.convert("RGB") for p in patches]
         return patches, self._embed(patches)
 
-    def _retrieve(self, page: Image.Image, pools: list[tuple[str, list, torch.Tensor, int]], resolution):
-        """pools: (name, patches, embeddings, top_k). Per quadrant, each pool contributes its
+    def _retrieve(self, page: Image.Image, pools: list[tuple[str, Callable[[int], Image.Image], torch.Tensor, int]],
+                  resolution):
+        """pools: (name, get_patch, embeddings, top_k). Per quadrant, each pool contributes its
         own top-k, series references first, so a generic library can add color variety
         without crowding out the series' character references."""
         w, h = resolution
@@ -284,14 +300,15 @@ class CobraColorizer:
         query_emb = self._embed(query_patches)
         cond_refs: list[list[Image.Image]] = [[] for _ in range(4)]  # upstream: first 4 query crops
         info: dict = {}
-        for name, patches, emb, top_k in pools:
-            k = min(top_k, len(patches))
+        for name, get_patch, emb, top_k in pools:
+            k = min(top_k, emb.shape[0])
             if k <= 0:
                 continue
+            emb = emb.to(query_emb.device, dtype=query_emb.dtype)
             sims = F.cosine_similarity(query_emb.unsqueeze(1), emb.unsqueeze(0), dim=-1)
             order = torch.argsort(sims, descending=True, dim=1)
             for i in range(4):
-                cond_refs[i] += [patches[j].resize((w // 2, h // 2)).convert("RGB") for j in order[i, :k].tolist()]
+                cond_refs[i] += [get_patch(j).resize((w // 2, h // 2)).convert("RGB") for j in order[i, :k].tolist()]
             key = "top_similarity_per_quadrant" if name == "series" else f"{name}_top_similarity_per_quadrant"
             info[key] = [round(s, 4) for s in sims.max(dim=1).values[:4].tolist()]
         return cond_refs, info
@@ -330,13 +347,31 @@ class CobraColorizer:
 
     # ---- public API ----
 
+    @torch.no_grad()
+    def index_library(self, library: list[Image.Image]) -> torch.Tensor:
+        """CLIP embeddings (CPU, fp32) of every library patch at one canonical resolution.
+        CLIP center-crops to 224 px, so the embedding barely depends on the page's
+        resolution bucket. Computing it once per Space start instead of once per call
+        and resolution saves ~6.7 s per call; only the selected patches are then built
+        at page resolution."""
+        w, h = LIBRARY_CANONICAL_RES
+        embs = []
+        for img in library:
+            patches = [p.convert("RGB") for p in process_image_ref_varres(process_image(img, w, h), w, h)]
+            assert len(patches) == LIBRARY_PATCHES_PER_IMAGE
+            embs.append(self._embed(patches).float().cpu())
+        return torch.cat(embs)
+
     def colorize_batch(
         self,
         pages: list[Image.Image],
         references: list[Image.Image],
         params: ColorizeParams,
         library: list[Image.Image] | None = None,
+        library_emb: torch.Tensor | None = None,
     ) -> list[PageResult]:
+        """`library_emb`: output of `index_library(library)`; computed here if omitted.
+        Callers should compute it once and reuse it across calls."""
         if params.style not in self.styles:
             raise ValueError(f"Style {params.style!r} not loaded; available: {list(self.styles)}")
         use_library = bool(library) and params.library_top_k > 0
@@ -344,9 +379,13 @@ class CobraColorizer:
             raise ValueError("Cobra needs colored reference images, or the color library enabled.")
         models = self.styles[params.style]
         index_cache: dict[tuple[int, int], tuple] = {}
-        library_cache: dict[tuple[int, int], tuple] = {}
         results: list[PageResult] = []
         sync = torch.cuda.synchronize if DEVICE == "cuda" else (lambda: None)
+        library_index_seconds = 0.0
+        if use_library and library_emb is None:
+            t = time.perf_counter()
+            library_emb = self.index_library(library)
+            library_index_seconds = time.perf_counter() - t
 
         for page in pages:
             page = page.convert("RGB")
@@ -361,14 +400,11 @@ class CobraColorizer:
                 timings["reference_index"] = time.perf_counter() - t
             # No series references (archive without color pages): the library alone sets the palette.
             ref_patches, ref_emb = index_cache.get(resolution, ([], None))
-            pools = [("series", ref_patches, ref_emb, params.top_k)] if references else []
+            pools = [("series", ref_patches.__getitem__, ref_emb, params.top_k)] if references else []
             if use_library:
-                t = time.perf_counter()
-                if resolution not in library_cache:
-                    library_cache[resolution] = self._reference_index(library, resolution)
-                    sync()
-                    timings["library_index"] = time.perf_counter() - t
-                pools.append(("library", *library_cache[resolution], params.library_top_k))
+                if library_index_seconds:
+                    timings["library_index"], library_index_seconds = library_index_seconds, 0.0
+                pools.append(("library", _library_patch_getter(library, resolution), library_emb, params.library_top_k))
 
             t = time.perf_counter()
             sketch = self._sketch(page, params.style, resolution)
@@ -400,7 +436,7 @@ class CobraColorizer:
                         "output_size": list(image.size),
                         "input_size": list(page.size),
                         "reference_patches": len(ref_patches),
-                        "library_patches": len(library_cache[resolution][0]) if use_library else 0,
+                        "library_patches": int(library_emb.shape[0]) if use_library else 0,
                         **retrieval_info,
                     },
                 )
