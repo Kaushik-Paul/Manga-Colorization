@@ -1,5 +1,6 @@
 from main import jobs
 from main.jobs import Job, JobOptions
+from main.quota import QuotaSnapshot
 from main.ui_render import JobView, human_bytes, human_duration, job_card, job_list, status_bar
 
 
@@ -33,8 +34,12 @@ def test_actions_per_status():
 
 def test_empty_list_and_status_bar():
     assert "No archives yet" in job_list([])
-    bar = status_bar(600, 2160, 1_500_000_000, 5_000_000_000, "Idle")
-    assert "10.0 / 36 min" in bar and "1.4 GB / 4.7 GB" in bar
+    quota = QuotaSnapshot(limit_s=2400, left_s=1110, resets_at=1_000_000 + 5400, fetched_at=1_000_000 - 30)
+    bar = status_bar(quota, 180, 1_500_000_000, 5 * 1024**3, "Idle", now=1_000_000)
+    assert "18.5 / 40 min" in bar and "resets in 1h 30m" in bar and "quota:-" in bar
+    assert "1.4 GB / 5.0 GB" in bar
+    unknown = status_bar(None, 180, None, 5 * 1024**3, "Idle")
+    assert "GPU" not in unknown and "Idle" in unknown  # no made-up quota number
 
 
 def test_formatters():
