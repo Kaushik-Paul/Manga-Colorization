@@ -1,5 +1,5 @@
 ---
-title: Manga Colorization
+title: Manga Colorizer
 emoji: 🎨
 colorFrom: indigo
 colorTo: pink
@@ -10,75 +10,106 @@ app_file: main/app.py
 pinned: false
 ---
 
-# Manga Colorization
+# Manga Colorizer
 
-Reference-guided manga colorization: upload a ZIP/CBZ of grayscale pages and get back a ZIP/CBZ
-of colored pages, with each character's colors kept consistent across pages. The target is
-100–200 pages/day on a private Hugging Face ZeroGPU Space (PRO quota).
+Upload a ZIP/CBZ of grayscale manga pages and get back the same archive, colored. The output
+keeps the exact file name (brackets, unicode and all), every entry name, the page order and any
+non-image files such as `ComicInfo.xml`. Pages that are already in color (like the cover) are
+kept byte for byte and guide the colors, so characters keep their hair and outfit colors across
+pages.
 
-**Current stage: feasibility probe.** The model is [Cobra](https://github.com/zhuang2002/Cobra)
-(Apache-2.0), served from a minimal Gradio app so we can measure quality and real ZeroGPU cost
-before building the ZIP pipeline. See [FEASIBILITY.md](FEASIBILITY.md) for the model comparison
-and test protocol, and [PLAN.md](PLAN.md) for the full product plan.
+It runs on a Hugging Face ZeroGPU Space (PRO quota, about 2.9 GPU-seconds per page, so roughly
+600–700 pages a day) with Google Cloud Storage for uploads, results and job state. Nothing
+costs money beyond the HF PRO subscription and the GCS free tier. The model is
+[Cobra](https://github.com/zhuang2002/Cobra) (Apache-2.0); [FEASIBILITY.md](FEASIBILITY.md)
+explains the model choice and records every quality and speed experiment.
+
+## Using the app
+
+1. Open the Space and enter the password. The device stays signed in for 30 days.
+2. Drop one or more `.zip`/`.cbz` files. The panel shows the page count and an estimated GPU time.
+3. Optionally adjust:
+   - **Color boost:** Off, Subtle (the default) or Medium.
+   - **Background variety:** colors from a generic scene library.
+   - **Carry colors from page to page:** experimental, off by default.
+4. Press **Start colorizing**. You can close the tab; the job runs on the server.
+5. When the card says **Done**, use **Download** (same name as the upload) or **Preview**. Preview
+   shows each page next to its original with a slider.
+
+Jobs survive closed tabs, other devices and Space restarts. Each batch of 4 pages is
+checkpointed, so an interrupted job continues where it stopped. When the daily GPU quota runs
+out, the job pauses and continues by itself after the reset. Files are deleted from the bucket
+after 30 days.
+
+## How it works
+
+```
+browser ──upload──▶ Space (Gradio, CPU) ──raw archive──▶ GCS  colorization/raw/<job>/<name>
+                       │  background worker: 4 pages per GPU call
+                       │  └─ calls the Space's own /gpu_handoff with HF_TOKEN
+                       │     (so ZeroGPU bills the owner's PRO quota, not the anonymous one)
+                       ├─ checkpoints ─▶ GCS  colorization/jobs/<job>/chunks/<n>.zip
+                       └─ result ──────▶ GCS  colorization/colored/<job>/<name>
+browser ◀── signed download link (exact file name) ──────────┘
+```
+
+Per page the model colors a 704×928-class version guided by the colored references (plus a
+generic scene library for background variety). The final page then takes line art, text and
+screentone from the original at full resolution and only color from the model.
+
+## Space secrets
+
+| Secret | What |
+|---|---|
+| `APP_PASSWORD` | Password for the app. Without it nobody can log in (fails closed). Changing it signs everyone out. |
+| `HF_TOKEN` | Owner's token. Background jobs use it to call the Space's own GPU endpoint |
+| `GCP_SERVICE_ACCOUNT_BASE64` | Base64 of the GCS service-account JSON key |
+| `GCP_BUCKET_NAME` | Bucket; everything lives under `colorization/` |
+
+Optional variables (defaults in `main/config.py`): `DAILY_GPU_BUDGET_MINUTES` (36),
+`MAX_PAGES_PER_CALL` (4), `MAX_UPLOAD_MB` (1024), `STORAGE_PREFIX` (`colorization`).
 
 ## Project layout
 
 ```
 manga-colorization/
-├── main/                       # All application code (this is what the Space runs)
-│   ├── app.py                  # Gradio app (ZeroGPU probe; API: /colorize_pages)
-│   ├── config.py               # Settings from env vars
+├── main/                       # Everything the Space runs
+│   ├── app.py                  # Gradio app: login, uploads, job list, preview, hidden APIs
+│   ├── gpu.py                  # Model, color library, caches, the @spaces.GPU function, handoff
+│   ├── gpu_client.py           # How background jobs reach the GPU (self-call with HF_TOKEN)
+│   ├── jobs.py                 # Job store + worker: checkpoints, resume, quota/budget guards
+│   ├── storage.py              # GCS / local-folder storage, exact names, signed URLs
+│   ├── auth.py                 # Password, signed sessions, internal API key, login rate limit
 │   ├── archive.py              # Safe ZIP/CBZ reading, natural page order
-│   ├── references.py           # Detect already-colored pages (reference candidates)
-│   ├── colorizer/
-│   │   ├── base.py             # Backend-neutral types (swap models behind this)
-│   │   ├── cobra.py            # Cobra backend (port of upstream inference)
-│   │   ├── cobra_utils.py      # Upstream helpers (Apache-2.0)
-│   │   └── assets/prompt_tensor/  # Cobra's precomputed prompt embeddings
-│   ├── vendor/diffusers/       # Cobra's diffusers fork (Apache-2.0), see vendor/README.md
-│   └── scripts/
-│       ├── prepare_test_set.py # Split ZIP/CBZ into pages/ + refs/ (colored covers)
-│       ├── deploy_space.py     # Create/update the PRIVATE ZeroGPU Space
-│       └── benchmark.py        # Call the Space on real pages, record time/quota forecast
-├── manga_testing/              # Test pages and reference images (gitignored)
-├── output/                     # Smoke/benchmark outputs (gitignored)
-├── requirements.txt            # Space runtime deps (CUDA torch)
-├── pyproject.toml / uv.lock    # Local tooling deps only (no torch)
-├── FEASIBILITY.md              # Options, decision, test protocol, results
-└── PLAN.md                     # Full product/test plan
+│   ├── references.py           # Detect already-colored pages
+│   ├── probe.py                # Hidden /colorize_pages API for benchmarks
+│   ├── ui_render.py / ui_assets.py   # Job cards, status bar, theme, CSS, page script
+│   ├── colorizer/              # Cobra backend, post-processing, color library
+│   ├── vendor/diffusers/       # Cobra's diffusers fork (Apache-2.0)
+│   └── scripts/                # deploy, benchmark, compare, ui_dev, library generation
+├── tests/                      # pytest (CPU only, no model)
+├── FEASIBILITY.md              # Model choice and all experiment results
+└── PLAN.md                     # Original product plan
 ```
 
-## Setup
+## Development
+
+Models never run on the local machine. Everything below is CPU-only.
 
 ```bash
-uv sync                       # local tooling only: deploy + benchmark (no torch)
-cp .env.example .env          # set HF_SPACE_ID (HF_TOKEN optional if `hf auth login` was done)
+uv sync                                   # local tooling (no torch)
+cp .env.example .env                      # HF_SPACE_ID, APP_PASSWORD, GCP_* (see .env.example)
+uv run pytest                             # unit tests with a fake GPU and folder storage
+uv run python -m main.scripts.ui_dev      # the real UI with a fake colorizer, password "dev"
+uv run python -m main.scripts.deploy_space   # upload main/ to the Space
+uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # spends GPU quota
 ```
-
-## Feasibility workflow
-
-Models never run on the local machine; all inference happens on the ZeroGPU Space.
-
-```bash
-# Split archives into pages/ and refs/ (colored covers become references)
-uv run python -m main.scripts.prepare_test_set manga_testing/*.zip manga_testing/*.cbz
-
-# T1: deploy the private ZeroGPU Space
-uv run python -m main.scripts.deploy_space --repo-id <user>/manga-colorization-probe
-
-# T2-T4: benchmark on your pages (each run spends ZeroGPU quota)
-uv run python -m main.scripts.benchmark \
-  --pages manga_testing/<series>/<chapter> --refs manga_testing/<series>/refs \
-  --limit 8 --chunk-size 4 --steps 10 --top-k 3
-```
-
-Outputs land in `output/benchmarks/<timestamp>/`: colored pages (`<page>.png` is the raw model
-output; `<page>_detail.png` keeps the original line art and text at full resolution and takes
-only color from the model), `results.json`, and `summary.md` with a daily-quota forecast.
 
 ## Licensing
 
 - Cobra code and weights: Apache-2.0. Vendored copies are in `main/vendor/` and
   `main/colorizer/cobra_utils.py`.
 - Base model PixArt-α (PixArt-alpha/PixArt-XL-2-1024-MS): CreativeML OpenRAIL++-M, which has use restrictions.
-- Manga pages and reference images you process are your responsibility; keep the Space private.
+- Color library images: generated with FLUX.2 [klein] 4B (Apache-2.0), see
+  `main/colorizer/assets/library/library.json`.
+- You are responsible for the manga you process.
