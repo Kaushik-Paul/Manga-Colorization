@@ -41,7 +41,7 @@ Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
 
 from main.colorizer.base import ColorizeParams  # noqa: E402
 from main.colorizer.cobra import CobraColorizer  # noqa: E402
-from main.colorizer.postprocess import restore_original_detail  # noqa: E402
+from main.colorizer.postprocess import DEFAULT_PRESET, PRESETS, enhance_color, restore_original_detail  # noqa: E402
 
 BACKEND = CobraColorizer()  # loads all weights at startup (CPU side on ZeroGPU)
 
@@ -82,7 +82,9 @@ def _open(files) -> list[tuple[str, Image.Image]]:
     return out
 
 
-def colorize_pages(page_files, reference_files, style, steps, top_k, seed, preserve_detail):
+def colorize_pages(
+    page_files, reference_files, style, steps, top_k, seed, preserve_detail, color_preset=DEFAULT_PRESET
+):
     """API: /colorize_pages. Returns (output files, JSON report string)."""
     pages = _open(page_files)
     refs = _open(reference_files)
@@ -95,6 +97,9 @@ def colorize_pages(page_files, reference_files, style, steps, top_k, seed, prese
     if len(refs) > settings.max_reference_images:
         raise gr.Error(f"At most {settings.max_reference_images} reference images (MAX_REFERENCE_IMAGES).")
 
+    if color_preset not in PRESETS:
+        raise gr.Error(f"Unknown color preset {color_preset!r}; choose one of {sorted(PRESETS)}.")
+    enhance = PRESETS[color_preset]
     params = ColorizeParams(style=style, steps=int(steps), top_k=int(top_k), seed=int(seed))
     requested = time.time()
     results, gpu_info = _colorize_on_gpu([p for _, p in pages], [r for _, r in refs], params)
@@ -105,17 +110,18 @@ def colorize_pages(page_files, reference_files, style, steps, top_k, seed, prese
     for (name, src), (image, timings, info) in zip(pages, results, strict=True):
         stem = Path(name).stem
         raw_path = out_dir / f"{stem}.png"
-        image.save(raw_path)
+        enhance_color(image, enhance).save(raw_path)
         files.append(str(raw_path))
         if preserve_detail:
             detail_path = out_dir / f"{stem}_detail.png"
-            restore_original_detail(src, image).save(detail_path)
+            restore_original_detail(src, image, enhance).save(detail_path)
             files.append(str(detail_path))
         page_reports.append({"page": name, "timings": timings, **info})
 
     report = {
         "backend": BACKEND.describe(),
         "params": params.to_dict(),
+        "color_preset": {"name": color_preset, **enhance.to_dict()},
         "pages": len(pages),
         "references": len(refs),
         # Wall time from requesting the GPU to getting results back: includes queueing and
@@ -150,13 +156,17 @@ def build_ui() -> gr.Blocks:
                 preserve_detail = gr.Checkbox(
                     value=True, label="Also output a version with original line art/text detail"
                 )
+                color_preset = gr.Radio(
+                    list(PRESETS), value=DEFAULT_PRESET, label="Color boost",
+                    info="CPU post-process: richer, deeper colors (no extra GPU time)",
+                )
                 run = gr.Button("Colorize", variant="primary")
             with gr.Column():
                 outputs = gr.File(label="Results", file_count="multiple")
                 report = gr.Code(label="Report", language="json")
         run.click(
             colorize_pages,
-            inputs=[page_files, reference_files, style, steps, top_k, seed, preserve_detail],
+            inputs=[page_files, reference_files, style, steps, top_k, seed, preserve_detail, color_preset],
             outputs=[outputs, report],
             api_name="colorize_pages",
         )
