@@ -40,7 +40,8 @@ log = logging.getLogger("app")
 Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
 
 from main.colorizer.base import ColorizeParams  # noqa: E402
-from main.colorizer.cobra import CobraColorizer, restore_original_detail  # noqa: E402
+from main.colorizer.cobra import CobraColorizer  # noqa: E402
+from main.colorizer.postprocess import restore_original_detail  # noqa: E402
 
 BACKEND = CobraColorizer()  # loads all weights at startup (CPU side on ZeroGPU)
 
