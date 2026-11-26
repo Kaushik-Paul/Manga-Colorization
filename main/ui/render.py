@@ -3,7 +3,7 @@
 Everything user-supplied (archive names, error messages) goes through `html.escape`: the
 Space is public, and a crafted file name must not be able to inject markup or script.
 Buttons carry `data-job-action="<action>:<job id>"`; a small script in the page head forwards
-clicks to a hidden Gradio button (see `main/ui_assets.py`). Cards and pills carry `data-key`, so
+clicks to a hidden Gradio button (see `main/ui/assets.py`). Cards and pills carry `data-key`, so
 that script can patch the visible copy in place instead of replacing it (no flashing).
 """
 

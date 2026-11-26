@@ -76,7 +76,8 @@ Optional variables (defaults in `main/config.py`): `GPU_QUOTA_RESERVE_MINUTES` (
 ```
 manga-colorization/
 ├── main/                       # Everything the Space runs
-│   ├── app.py                  # Gradio app: login, uploads, job list, preview, hidden APIs
+│   ├── app.py                  # Entry point: builds storage, jobs, quota, worker; hidden APIs
+│   ├── ui/                     # Gradio frontend: layout, handlers, job cards, theme, CSS, page script
 │   ├── gpu.py                  # Model, color library, caches, the @spaces.GPU function, handoff
 │   ├── gpu_client.py           # How background jobs reach the GPU (self-call with HF_TOKEN)
 │   ├── jobs.py                 # Job store + worker: checkpoints, resume, quota/budget guards
@@ -85,7 +86,6 @@ manga-colorization/
 │   ├── archive.py              # Safe ZIP/CBZ reading, natural page order
 │   ├── references.py           # Detect already-colored pages
 │   ├── probe.py                # Hidden /colorize_pages API for benchmarks
-│   ├── ui_render.py / ui_assets.py   # Job cards, status bar, theme, CSS, page script
 │   ├── colorizer/              # Cobra backend, post-processing, color library
 │   ├── vendor/diffusers/       # Cobra's diffusers fork (Apache-2.0)
 │   └── scripts/                # deploy, benchmark, compare, ui_dev
