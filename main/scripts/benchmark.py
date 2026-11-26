@@ -77,7 +77,7 @@ def main() -> None:
     parser.add_argument("--chunk-size", type=int, default=4, help="pages per GPU call")
     parser.add_argument("--style", default="shadow", choices=["shadow", "line"])
     parser.add_argument("--steps", type=int, default=10)
-    parser.add_argument("--top-k", type=int, default=3)
+    parser.add_argument("--top-k", type=int, default=2)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--chain",
@@ -86,8 +86,8 @@ def main() -> None:
     )
     parser.add_argument("--no-detail", action="store_true", help="skip the original-detail variant")
     parser.add_argument("--color-preset", default="subtle", help="CPU color boost on the Space: off/subtle/medium")
-    parser.add_argument("--library-top-k", type=int, default=0, help="extra refs per quadrant from the color library")
-    parser.add_argument("--library-sets", nargs="*", default=[], help="library set names, e.g. scenes")
+    parser.add_argument("--library-top-k", type=int, default=4, help="extra refs per quadrant from the color library")
+    parser.add_argument("--library-sets", nargs="*", default=["scenes", "people"], help="library set names")
     parser.add_argument("--quota-used-minutes", type=float, help="quota used per HF billing page, if you measured it")
     parser.add_argument("--out", type=Path, help="default output/benchmarks/<timestamp>")
     args = parser.parse_args()

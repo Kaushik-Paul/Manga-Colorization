@@ -46,18 +46,27 @@ from main.colorizer.postprocess import DEFAULT_PRESET, PRESETS, enhance_color, r
 
 BACKEND = CobraColorizer()  # loads all weights at startup (CPU side on ZeroGPU)
 LIBRARY = load_library()  # module global: visible to the forked ZeroGPU worker, never pickled per call
+# CLIP embeddings per library set, filled by the first GPU call that uses the set and reused after.
+# Lives in the main process: the GPU worker returns new embeddings instead of mutating state.
+LIBRARY_EMB: dict = {}
+DEFAULT_TOP_K = 2
+DEFAULT_LIBRARY_TOP_K = 4  # "lib_heavy": preferred by the user in the 2026-11-26 review
 
 
-def _gpu_duration(pages, references, params, library_sets=()) -> int:
+def _gpu_duration(pages, references, params, library_sets=(), library_embs=None) -> int:
     estimate = settings.gpu_base_seconds + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
-    if library_sets and params.library_top_k > 0:
-        estimate += 10  # indexing the library (CLIP) once per page resolution
+    if params.library_top_k > 0 and any(name not in (library_embs or {}) for name in library_sets):
+        estimate += 10  # one-time CLIP indexing of the library
     return int(min(settings.gpu_max_duration, max(20, estimate)))
 
 
 @spaces.GPU(duration=_gpu_duration)
 def _colorize_on_gpu(
-    pages: list[Image.Image], references: list[Image.Image], params: ColorizeParams, library_sets: tuple[str, ...] = ()
+    pages: list[Image.Image],
+    references: list[Image.Image],
+    params: ColorizeParams,
+    library_sets: tuple[str, ...] = (),
+    library_embs: dict | None = None,
 ):
     """Only CUDA work happens here. Inputs/outputs are PIL images and plain dicts
     (picklable, CPU-side) so nothing CUDA crosses the ZeroGPU process boundary."""
@@ -67,8 +76,15 @@ def _colorize_on_gpu(
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     t = time.perf_counter()
-    library = [img for name in library_sets for img in LIBRARY.get(name, [])]
-    results = BACKEND.colorize_batch(pages, references, params, library=library or None)
+    library, library_emb, new_embs = None, None, {}
+    if params.library_top_k > 0 and library_sets:
+        library_embs = dict(library_embs or {})
+        for name in library_sets:
+            if name not in library_embs:
+                new_embs[name] = library_embs[name] = BACKEND.index_library(LIBRARY[name])
+        library = [img for name in library_sets for img in LIBRARY[name]]
+        library_emb = torch.cat([library_embs[name] for name in library_sets])
+    results = BACKEND.colorize_batch(pages, references, params, library=library, library_emb=library_emb)
     gpu_info = {
         "gpu_entered_unix": entered,
         "gpu_function_seconds": round(time.perf_counter() - t, 3),
@@ -76,7 +92,7 @@ def _colorize_on_gpu(
     if torch.cuda.is_available():
         gpu_info["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
         gpu_info["gpu_name"] = torch.cuda.get_device_name(0)
-    return [(r.image, r.timings, r.info) for r in results], gpu_info
+    return [(r.image, r.timings, r.info) for r in results], gpu_info, new_embs
 
 
 def _open(files) -> list[tuple[str, Image.Image]]:
@@ -98,7 +114,7 @@ def colorize_pages(
     seed,
     preserve_detail,
     color_preset=DEFAULT_PRESET,
-    library_top_k=0,
+    library_top_k=DEFAULT_LIBRARY_TOP_K,
     library_sets=None,
 ):
     """API: /colorize_pages. Returns (output files, JSON report string)."""
@@ -114,7 +130,7 @@ def colorize_pages(
     if color_preset not in PRESETS:
         raise gr.Error(f"Unknown color preset {color_preset!r}; choose one of {sorted(PRESETS)}.")
     enhance = PRESETS[color_preset]
-    library_sets = tuple(library_sets or ())
+    library_sets = tuple(library_sets if library_sets is not None else LIBRARY)
     unknown = sorted(set(library_sets) - set(LIBRARY))
     if unknown:
         raise gr.Error(f"Unknown library sets {unknown}; available: {sorted(LIBRARY)}.")
@@ -124,7 +140,11 @@ def colorize_pages(
         style=style, steps=int(steps), top_k=int(top_k), seed=int(seed), library_top_k=int(library_top_k)
     )
     requested = time.time()
-    results, gpu_info = _colorize_on_gpu([p for _, p in pages], [r for _, r in refs], params, library_sets)
+    cached = {name: LIBRARY_EMB[name] for name in library_sets if name in LIBRARY_EMB}
+    results, gpu_info, new_embs = _colorize_on_gpu(
+        [p for _, p in pages], [r for _, r in refs], params, library_sets, cached
+    )
+    LIBRARY_EMB.update(new_embs)
     returned = time.time()
 
     out_dir = Path(tempfile.mkdtemp(prefix="colorized_"))
@@ -153,7 +173,8 @@ def colorize_pages(
         "request_to_return_seconds": round(returned - requested, 3),
         "queue_and_acquire_seconds": round(gpu_info["gpu_entered_unix"] - requested, 3),
         **{k: v for k, v in gpu_info.items() if k != "gpu_entered_unix"},
-        "requested_duration_seconds": _gpu_duration(pages, refs, params, library_sets),
+        "requested_duration_seconds": _gpu_duration(pages, refs, params, library_sets, cached),
+        "library_index_cached": sorted(cached),
         "page_reports": page_reports,
     }
     return files, json.dumps(report, indent=2)
@@ -174,7 +195,7 @@ def build_ui() -> gr.Blocks:
                                  info="shadow = screentoned manga pages, line = clean line art")
                 with gr.Row():
                     steps = gr.Slider(1, 50, value=10, step=1, label="Steps")
-                    top_k = gr.Slider(1, 50, value=3, step=1, label="Top-K refs per quadrant")
+                    top_k = gr.Slider(1, 50, value=DEFAULT_TOP_K, step=1, label="Top-K refs per quadrant")
                     seed = gr.Number(value=0, precision=0, label="Seed")
                 preserve_detail = gr.Checkbox(
                     value=True, label="Also output a version with original line art/text detail"
@@ -185,7 +206,7 @@ def build_ui() -> gr.Blocks:
                 )
                 with gr.Row():
                     library_top_k = gr.Slider(
-                        0, 10, value=0, step=1, label="Library refs per quadrant",
+                        0, 10, value=DEFAULT_LIBRARY_TOP_K, step=1, label="Library refs per quadrant",
                         info="Extra color variety from the generic scene library (0 = off)",
                     )
                     library_sets = gr.CheckboxGroup(list(LIBRARY), value=list(LIBRARY), label="Library sets")
