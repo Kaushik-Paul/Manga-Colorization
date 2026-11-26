@@ -56,6 +56,9 @@ LIBRARY = load_library()  # module global: visible to the forked ZeroGPU worker,
 # CLIP embeddings per library set, filled by the first GPU call that uses the set and reused after.
 # Lives in the main process: the GPU worker returns new embeddings instead of mutating state.
 LIBRARY_EMB: dict = {}
+# Reference CLIP embeddings by (content hash, resolution); same main-process pattern as LIBRARY_EMB.
+REFERENCE_EMB: dict = {}
+REFERENCE_EMB_MAX = 512
 SEGMENTER = CharacterSegmenter()  # CPU (ONNX Runtime); used only for the two-pass background mode
 DEFAULT_TOP_K = 2
 # 4 ("lib_heavy") looked most varied but let scene colors leak into characters (406030: hair turned
@@ -67,10 +70,10 @@ DEFAULT_SUPER_RESOLUTION = False
 SERIES_SAFE_SETS = ("scenes",)  # with series refs, never let generic characters steer character colors
 
 
-def _gpu_duration(pages, references, params, library_sets=(), library_embs=None) -> int:
+def _gpu_duration(pages, references, params, library_sets=(), library_embs=None, chain_references=(), ref_embs=None):
     estimate = (
         settings.gpu_base_seconds
-        + len(references) * settings.gpu_seconds_per_reference
+        + (len(references) + len(chain_references)) * settings.gpu_seconds_per_reference
         + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
     )
     if params.background_pass:
@@ -88,6 +91,8 @@ def _colorize_on_gpu(
     params: ColorizeParams,
     library_sets: tuple[str, ...] = (),
     library_embs: dict | None = None,
+    chain_references: list[Image.Image] = (),
+    ref_embs: dict | None = None,
 ):
     """Only CUDA work happens here. Inputs/outputs are PIL images and plain dicts
     (picklable, CPU-side) so nothing CUDA crosses the ZeroGPU process boundary."""
@@ -105,7 +110,12 @@ def _colorize_on_gpu(
                 new_embs[name] = library_embs[name] = BACKEND.index_library(LIBRARY[name])
         library = [img for name in library_sets for img in LIBRARY[name]]
         library_emb = torch.cat([library_embs[name] for name in library_sets])
-    results = BACKEND.colorize_batch(pages, references, params, library=library, library_emb=library_emb)
+    ref_cache = dict(ref_embs or {})
+    results = BACKEND.colorize_batch(
+        pages, references, params, library=library, library_emb=library_emb,
+        chain_references=list(chain_references), embedding_cache=ref_cache,
+    )
+    new_ref_embs = {k: v for k, v in ref_cache.items() if k not in (ref_embs or {})}
     gpu_info = {
         "gpu_entered_unix": entered,
         "gpu_function_seconds": round(time.perf_counter() - t, 3),
@@ -113,7 +123,7 @@ def _colorize_on_gpu(
     if torch.cuda.is_available():
         gpu_info["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
         gpu_info["gpu_name"] = torch.cuda.get_device_name(0)
-    return [(r.image, r.background, r.timings, r.info) for r in results], gpu_info, new_embs
+    return [(r.image, r.background, r.timings, r.info) for r in results], gpu_info, new_embs, new_ref_embs
 
 
 def _name_retrieved(info: dict, refs, library_sets) -> dict:
@@ -154,10 +164,14 @@ def colorize_pages(
     library_sets=None,
     background_pass=False,
     super_resolution=DEFAULT_SUPER_RESOLUTION,
+    chain_files=None,
+    chain_top_k=1,
 ):
-    """API: /colorize_pages. Returns (output files, JSON report string)."""
+    """API: /colorize_pages. Returns (output files, JSON report string).
+    `chain_files`: recently colorized pages, used as a separate low-weight reference pool."""
     pages = _open(page_files)
     refs = _open(reference_files)
+    chain = _open(chain_files)
     if not pages:
         raise gr.Error("Upload at least one page.")
     if len(pages) > settings.max_pages_per_call:
@@ -176,7 +190,7 @@ def colorize_pages(
         raise gr.Error(f"Unknown library sets {unknown}; available: {sorted(LIBRARY)}.")
     if background_pass and not library_sets:
         raise gr.Error("The background pass needs at least one library set.")
-    if not refs and not (library_sets and int(library_top_k) > 0):
+    if not refs and not chain and not (library_sets and int(library_top_k) > 0):
         raise gr.Error("Upload at least one colored reference image, or enable the color library.")
     params = ColorizeParams(
         style=style,
@@ -186,13 +200,18 @@ def colorize_pages(
         library_top_k=int(library_top_k),
         background_pass=bool(background_pass),
         super_resolution=bool(super_resolution),
+        chain_top_k=int(chain_top_k),
     )
     requested = time.time()
     cached = {name: LIBRARY_EMB[name] for name in library_sets if name in LIBRARY_EMB}
-    results, gpu_info, new_embs = _colorize_on_gpu(
-        [p for _, p in pages], [r for _, r in refs], params, library_sets, cached
+    results, gpu_info, new_embs, new_ref_embs = _colorize_on_gpu(
+        [p for _, p in pages], [r for _, r in refs], params, library_sets, cached,
+        [c for _, c in chain], dict(REFERENCE_EMB),
     )
     LIBRARY_EMB.update(new_embs)
+    if len(REFERENCE_EMB) + len(new_ref_embs) > REFERENCE_EMB_MAX:
+        REFERENCE_EMB.clear()  # simple bound; entries are cheap to recompute
+    REFERENCE_EMB.update(new_ref_embs)
     returned = time.time()
 
     out_dir = Path(tempfile.mkdtemp(prefix="colorized_"))
@@ -231,7 +250,8 @@ def colorize_pages(
         "request_to_return_seconds": round(returned - requested, 3),
         "queue_and_acquire_seconds": round(gpu_info["gpu_entered_unix"] - requested, 3),
         **{k: v for k, v in gpu_info.items() if k != "gpu_entered_unix"},
-        "requested_duration_seconds": _gpu_duration(pages, refs, params, library_sets, cached),
+        "requested_duration_seconds": _gpu_duration(pages, refs, params, library_sets, cached, chain),
+        "chain_references": len(chain),
         "library_index_cached": sorted(cached),
         "page_reports": page_reports,
     }
@@ -280,6 +300,10 @@ def build_ui() -> gr.Blocks:
                     info="Only sharpens the raw output. The original-detail version takes its line art from the "
                     "page and looks the same without it (PSNR 41-45 dB on 8 test pages)",
                 )
+                with gr.Row():
+                    chain_files = gr.File(label="Chain references (recent colored pages)", file_count="multiple",
+                                          file_types=["image"])
+                    chain_top_k = gr.Slider(0, 4, value=1, step=1, label="Chain refs per quadrant")
                 run = gr.Button("Colorize", variant="primary")
             with gr.Column():
                 outputs = gr.File(label="Results", file_count="multiple")
@@ -288,7 +312,7 @@ def build_ui() -> gr.Blocks:
             colorize_pages,
             inputs=[
                 page_files, reference_files, style, steps, top_k, seed, preserve_detail, color_preset,
-                library_top_k, library_sets, background_pass, super_resolution,
+                library_top_k, library_sets, background_pass, super_resolution, chain_files, chain_top_k,
             ],
             outputs=[outputs, report],
             api_name="colorize_pages",

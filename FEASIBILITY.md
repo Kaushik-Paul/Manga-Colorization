@@ -160,3 +160,19 @@ GPU-function time (the quota counts somewhat more than that).
 Not pursued: fewer diffusion steps (changes the output), `torch.compile`/AoT (compile time comes
 out of the same quota on every Space restart; gain unproven on this fork), batching pages
 through the DiT (already ~10k tokens per page, unlikely to help on a MIG slice).
+
+**Chaining as a separate pool (2026-11-26, #18).** The previous call's finished pages go in
+their own pool (1 patch per quadrant) next to the cover (2) and the scene library (2), so they
+can't displace the cover. 12 consecutive pages of 406030 (009–020), same seed
+(`output/benchmarks/chain2_406030_{nochain,chain}`, sheets in `compare_chain2_406030/`):
+
+| | No chain | Chain |
+|---|---|---|
+| GPU s per 4-page call | 12.3 | 13.4 (+0.4 s/page) |
+| consecutive-page hue-histogram distance (lower = steadier) | 0.74 | 0.68 |
+| visible changes | — | page 018: a dark-skinned character's head turned red |
+
+Slightly steadier on average, with a visible regression on one page, so it is **off by default**
+(an option in the app). Both variants color that dark-skinned character blue in several
+panels: Cobra reads dark screentone skin as blue clothing. Neither chaining nor the library fixes it.
+Reference embeddings are now cached by content hash across calls (the cover is embedded once).
