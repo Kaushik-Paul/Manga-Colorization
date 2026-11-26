@@ -31,13 +31,23 @@ pages a day.
    - Before spending GPU on a test, check the real quota (see GPU quota below) and say how much
      the test will use.
    - Use no paid hardware, paid storage, paid APIs or other clouds.
-3. **One small PR per logical change.**
-   - Branch from an up-to-date `master` (`feat/…`, `fix/…`, `docs/…`, `chore/…`).
-   - Open the PR with `gh pr create`, squash-merge it yourself, then delete the branch and pull.
-   - Prefer many small PRs over one big one.
+3. **Open a PR and merge it to `master` as soon as each change is done, not one big PR at the
+   end.** The owner prefers many small PRs to a few large ones.
+   - A task with several parts (for example a list of fixes) becomes several PRs, each merged
+     before the next starts, so `master` always has the latest finished work.
+   - Use one PR per logical change, for example a bug fix, a feature, a docs update or a
+     cleanup.
+   - Workflow: `git checkout master && git pull`, then branch (`feat/…`, `fix/…`, `docs/…`,
+     `chore/…`).
+   - Commit, push, `gh pr create`, `gh pr merge --squash --delete-branch` (you have permission
+     to merge your own PRs), then `git checkout master && git pull`.
+   - Run `uv run pytest` and `uv run ruff check main tests` before each merge. If the change
+     affects the Space, deploy after merging and check it on the live app.
+   - Tell the user which PRs you merged (numbers and one line each).
 4. **Secrets never leave their place.**
-   - `HF_TOKEN`, `APP_PASSWORD` and `GCP_SERVICE_ACCOUNT_BASE64` live only in `.env`
-     (gitignored) and in the Space secrets.
+   - `APP_PASSWORD` and `GCP_SERVICE_ACCOUNT_BASE64` live only in `.env` (gitignored) and in
+     the Space secrets. The Space's `HF_TOKEN` exists only as a Space secret. Local tools use
+     the `hf auth login` token (`huggingface_hub.get_token()`).
    - Never put them in code, commits, logs, PR text, command lines (argv) or memory notes. Pass
      them through stdin or environment variables.
    - Never commit `.env`, `manga_testing/*` or `output/*`.
