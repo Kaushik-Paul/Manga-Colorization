@@ -1,0 +1,193 @@
+# AGENTS.md
+
+Guide for coding agents working on this repository. `CLAUDE.md` only points here, so keep
+everything in this one file. `README.md` is the user-facing doc (it is also the Space's README).
+
+## What this is
+
+A manga colorizer. Upload a ZIP/CBZ of grayscale pages and get back the same archive in color:
+the same file name byte for byte (brackets, unicode), the same entry names, page order and extra
+files such as `ComicInfo.xml`. Pages already in color (usually the cover) stay unchanged and
+serve as color references, so characters keep their colors across pages. The target is 200+
+pages a day.
+
+- **Model:** [Cobra](https://github.com/zhuang2002/Cobra) (Apache-2.0, built on PixArt-α),
+  ported to torch 2.8 / Python 3.12. Its diffusers fork is vendored in `main/vendor/`.
+- **Runtime:** one Hugging Face ZeroGPU Space, `kaushikpaul/manga-colorization`
+  (https://kaushikpaul-manga-colorization.hf.space). It is a Gradio 5.49.1 app, public, and
+  every page and API sits behind a password.
+- **Storage:** the project's own GCS bucket, `manga-colorization-349605` (GCP project
+  `adept-fountain-349605`). All keys live under `colorization/`.
+
+## Hard rules
+
+1. **Never run models locally.** No inference, no model loading, no multi-GB weight downloads
+   on the developer's laptop (15 GB RAM, no GPU). It has OOM-crashed before. Local work is
+   CPU-only and light: PIL/numpy, zipping, tests, the fake-GPU UI, calling the Space. All model
+   testing happens on the Space.
+2. **Zero spend.** The only allowed costs are HF PRO (40 ZeroGPU min/day) and the GCS
+   always-free tier (5 GB in a US region, about 5k class A ops a month).
+   - Past the daily quota, ZeroGPU bills prepaid credits. Never let that happen.
+   - Before spending GPU on a test, check the real quota (see GPU quota below) and say how much
+     the test will use.
+   - Use no paid hardware, paid storage, paid APIs or other clouds.
+3. **One small PR per logical change.**
+   - Branch from an up-to-date `master` (`feat/…`, `fix/…`, `docs/…`, `chore/…`).
+   - Open the PR with `gh pr create`, squash-merge it yourself, then delete the branch and pull.
+   - Prefer many small PRs over one big one.
+4. **Secrets never leave their place.**
+   - `HF_TOKEN`, `APP_PASSWORD` and `GCP_SERVICE_ACCOUNT_BASE64` live only in `.env`
+     (gitignored) and in the Space secrets.
+   - Never put them in code, commits, logs, PR text, command lines (argv) or memory notes. Pass
+     them through stdin or environment variables.
+   - Never commit `.env`, `manga_testing/*` or `output/*`.
+5. **Every endpoint checks auth on the server**, the hidden GPU and benchmark APIs included
+   (`main/auth.py`). The Space is public: keep it fail-closed.
+6. **File names are sacred.** Don't sanitize upload or entry names. Gradio strips characters
+   from its cached path, so use `FileData.orig_name`. `main/storage.py:check_file_name` rejects
+   only separators and control characters.
+7. **Code layout:** application code goes under `main/`. Dev files (README, pyproject,
+   `.env.example`, these docs) stay at the root. Don't create a `src/` layout.
+
+## Architecture
+
+```
+browser ──upload──▶ Space (Gradio, CPU) ──raw archive──▶ GCS  colorization/raw/<job>/<name>
+                       │  background worker thread, 4 pages per GPU call
+                       │  └─ calls the Space's own /gpu_handoff with HF_TOKEN
+                       │     (so ZeroGPU bills the owner's PRO quota, not the anonymous one)
+                       ├─ checkpoints ─▶ GCS  colorization/jobs/<job>/chunks/<n>.zip
+                       └─ result ──────▶ GCS  colorization/colored/<job>/<name>
+browser ◀── signed V4 download URL (exact file name via Content-Disposition) ──┘
+```
+
+| Module | Role |
+|---|---|
+| `main/app.py` | Gradio app: login, uploads, job cards, preview, Library tab, hidden APIs, worker startup |
+| `main/jobs.py` | `JobStore`, `Worker`, `JobOptions`: checkpoints, resume after restart, quota pauses, output encoding, packaging |
+| `main/gpu.py` | Model loading, caches, the `@spaces.GPU` function, the handoff endpoint |
+| `main/gpu_client.py` | How the worker reaches the GPU (self-call with `HF_TOKEN`) |
+| `main/quota.py` | `HubQuota`: the real ZeroGPU quota from Hub billing, plus the reserve guard |
+| `main/storage.py` | `GCSStorage` / `LocalStorage` behind one protocol, the key `Layout`, signed URLs |
+| `main/auth.py` | Password, signed browser sessions, internal API key, login rate limit |
+| `main/archive.py` | Safe ZIP/CBZ reading (zip-bomb and path checks), natural page order |
+| `main/references.py` | Detects pages that are already colored |
+| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library), `segment.py` |
+| `main/ui_render.py`, `main/ui_assets.py` | HTML for job cards, status bar and library; theme, CSS, page JS |
+| `main/probe.py` | Hidden `/colorize_pages` API used by the benchmark |
+| `main/config.py` | All settings from environment variables (defaults documented inline) |
+| `main/scripts/` | `deploy_space`, `ui_dev`, `benchmark`, `compare_runs`, `prepare_test_set`, `postprocess_preview`, `generate_library` |
+| `main/scenegen/` | One-off Space that generated the color library with FLUX.2 [klein] 4B; kept so the library can be regenerated |
+
+### Pipeline per page
+
+1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
+   references are the archive's colored pages (top-k 2) and, if "Background variety" is on, the
+   generic scene library (top-k 2).
+2. `_detail` merge (CPU): line art, text and screentone come from the original at full
+   resolution; only chroma and blurred shading come from the model.
+3. The `subtle` color preset (mean chroma +45 %, luma −3 %) is the default; `medium` is the
+   ceiling.
+4. Output encoding (`jobs.encode_page`):
+   - PNG pages become JPEG q95 4:2:0 under the same stem (`12.png` → `12.jpg`), stepping down to
+     q89 while a page is larger than its source.
+   - JPEG and WebP pages keep their format.
+   - Untouched color pages are copied byte for byte.
+   - Archive 273529 came out 19.5 MB from 21.2 MB in, with mean PSNR 43 dB against PNG.
+
+## Infrastructure
+
+- **Space secrets:** `APP_PASSWORD`, `HF_TOKEN` (the owner's fine-grained token),
+  `GCP_SERVICE_ACCOUNT_BASE64` and `GCP_BUCKET_NAME`. Optional variables are listed in
+  `README.md` and `main/config.py`.
+- **GCS bucket:** `manga-colorization-349605`.
+  - us-east1, Standard class, uniform access, public access prevention.
+  - Soft delete is off, because soft-deleted bytes are billed.
+  - A lifecycle rule deletes objects after 30 days; the Library tab's countdown
+    (`ui_render.RETENTION_DAYS`) relies on it.
+  - Service account `manga-colorization-storage@adept-fountain-349605.iam.gserviceaccount.com`
+    has `roles/storage.objectAdmin` on this bucket only.
+  - The Manga-Translator-OCR project's bucket (`manga-ocr-translation`) is **not** this
+    project's. Don't use it.
+- **GPU quota:** the real number comes from
+  `GET https://huggingface.co/api/settings/billing/usage/live` (SSE, Bearer `HF_TOKEN`), which
+  returns `zeroGpu: {base: 2400, current: <seconds LEFT>, resetsAt}`.
+  - The quota resets daily at `resetsAt`; it is not a rolling window.
+  - The endpoint is undocumented, so `main/quota.py` falls back to the rolling `jobs.Budget`.
+  - The worker keeps a 3 min reserve (`GPU_QUOTA_RESERVE_MINUTES`).
+  - The quota is shared with every other Space the owner runs.
+- **Cost reference:**
+  - About 2.9 GPU-seconds per page without the library and about 4.6 s with it, plus about 3 s
+    of overhead per call.
+  - A 54-page archive costs roughly 2–2.5 GPU-minutes.
+
+## Development
+
+```bash
+uv sync                                    # local tooling only (no torch)
+cp .env.example .env                       # then fill in the values (never print them)
+uv run pytest                              # CPU-only tests with a fake GPU and folder storage
+uv run ruff check main tests               # lint (line length 120)
+uv run python -m main.scripts.ui_dev       # real UI, fake colorizer, local storage, password "dev"
+uv run python -m main.scripts.deploy_space --message "…"   # upload README, requirements, main/ to the Space
+uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # SPENDS GPU QUOTA
+uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_testing/prepared/
+```
+
+- **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
+  `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui_render.py`. Add or update tests
+  with every behavior change.
+- **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
+  changing.
+- **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
+  scratch output in `output/` (gitignored) and clean it up when done.
+- **UI work:**
+  - Use `ui_dev` and check the page in a browser (Orca's browser, `orca-cli` skill) with
+    screenshots.
+  - To stop the dev server, use a bracketed pattern such as `pkill -f "[m]ain.scripts.ui_dev"`.
+    A plain `pkill -f` pattern matches and kills your own shell.
+- **Deploy and verify:**
+  - Merge first, then deploy from `master`.
+  - Poll `HfApi().space_info(id).runtime.stage` until `RUNNING`.
+  - Check the change on the live Space. A real end-to-end job spends GPU, so check the quota
+    first.
+- **Before redeploying or changing secrets:** make sure no job is `running`. A restart resumes
+  jobs from their checkpoints, but wastes the call in flight.
+
+## UI notes
+
+- Live job and stats HTML render into hidden `gr.HTML` blocks (`#mc-jobs-src`,
+  `#mc-stats-src`). Page JS in `ui_assets.HEAD` patches the visible views in place, keyed by
+  `data-key`, every 250 ms.
+- Don't render live content straight into a visible `gr.HTML`: Gradio replaces its innerHTML,
+  which restarts animations and looks like a page reload.
+- Buttons inside the HTML use `data-job-action="<action>:<id>"`, handled by `app.job_action`.
+- The library listing is cached for 60 s to save GCS class A ops; storage usage is cached for
+  10 min.
+
+## Quality decisions (what was tried and why the defaults are what they are)
+
+- **Model:** Cobra won over ColorFlow (academic-only license, slow), MangaNinja (single
+  character, unclear license) and FLUX.2 klein (plan B; it may alter line art).
+  Reference-free colorizers are out because they give no character consistency.
+- **`_detail` output:** the user prefers it to raw Cobra output. Keep colors deeper than raw,
+  but don't overdo them (`subtle` is the default).
+- **Guided super-resolution:** skipped. It costs 33 % more GPU with no visible change after the
+  `_detail` merge (PSNR 41–45 dB).
+- **Color library ("Background variety"):**
+  - It adds some variety, but also stray cyan, green and yellow on backgrounds and skin.
+  - On archive 273529, turning it off removed most of that and is cheaper. Whether off becomes
+    the default is the user's call.
+  - Library top-k 4 leaked scene colors into a character's hair, so it stays at 2.
+- **Rejected or off:**
+  - Two-pass backgrounds: about 5 % better for 2× the GPU. The user only accepts costlier
+    approaches when results are substantially better.
+  - Chaining (the previous pages as a reference pool): slightly steadier, but it caused a
+    visible regression. It is an option, off by default.
+- **Known model limit:** dark screentone skin is often colored blue, because Cobra reads it as
+  clothing. Neither the library nor chaining fixes it. A single colored cover is a thin
+  reference set; more colored reference pages would help most.
+- **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
+  time comes out of the quota on every restart), and batching pages through the DiT.
+
+Full experiment history with numbers is in `FEASIBILITY.md`.
