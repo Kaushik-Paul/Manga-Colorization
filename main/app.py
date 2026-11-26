@@ -6,7 +6,7 @@ Space restart never loses progress. The page is password protected (APP_PASSWORD
 a signed session token is remembered in the browser's localStorage.
 
 Usage:
-    Space:  app_file in README.md front matter points here.
+    Space:  app_file in the Space header (SPACE_METADATA in main/scripts/deploy_space.py) points here.
     Local:  uv run python main/app.py   (no GPU: UI work only; set APP_PASSWORD in .env)
 """
 
