@@ -211,3 +211,5 @@ manga_testing/*
 !manga_testing/.gitkeep
 output/*
 !output/.gitkeep
+# Local session handoff notes for the next agent (not part of the project)
+HANDOFF.md
