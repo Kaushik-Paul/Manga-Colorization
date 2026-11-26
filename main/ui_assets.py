@@ -111,13 +111,14 @@ footer { display: none !important; }
 .mc-warn { color: var(--mc-warn); }
 .mc-error { margin-top: 8px; font-size: 12px; color: var(--mc-bad); }
 .mc-error pre { white-space: pre-wrap; font-size: 11.5px; margin: 6px 0 0; }
-.mc-job-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.mc-btn { font: inherit; font-size: 13px; font-weight: 600; border-radius: 10px; padding: 6px 14px; cursor: pointer;
-  border: 1px solid var(--mc-border); background: transparent; color: var(--mc-text); text-decoration: none !important;
-  transition: background .15s, border-color .15s, transform .05s; }
+.mc-job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.mc-btn { font: inherit; font-size: 13px; font-weight: 600; line-height: 1.25; border-radius: 10px; padding: 6px 14px;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
+  height: 34px; border: 1px solid var(--mc-border); background: transparent; color: var(--mc-text);
+  text-decoration: none !important; transition: background .15s, border-color .15s, transform .05s; }
 .mc-btn:hover { background: color-mix(in srgb, var(--mc-accent) 8%, transparent); border-color: var(--mc-accent); }
 .mc-btn:active { transform: translateY(1px); }
-.mc-btn-primary { border: 0; color: #fff !important; background: linear-gradient(135deg, var(--mc-accent), var(--mc-accent-2)); }
+.mc-btn-primary { border-color: transparent; color: #fff !important; background: linear-gradient(135deg, var(--mc-accent), var(--mc-accent-2)); }
 .mc-btn-primary:hover { filter: brightness(1.08); background: linear-gradient(135deg, var(--mc-accent), var(--mc-accent-2)); }
 .mc-btn-danger { color: var(--mc-bad); }
 .mc-btn-danger:hover { background: color-mix(in srgb, var(--mc-bad) 10%, transparent); border-color: var(--mc-bad); }
@@ -143,11 +144,60 @@ footer { display: none !important; }
 }
 """
 
-# Job-card buttons are plain HTML (re-rendered every few seconds); one delegated listener
-# forwards a click to a hidden Gradio textbox + button, after an optional confirm().
+# 1. Live views: the server renders the job list and the status bar into hidden gr.HTML blocks
+#    (`#mc-jobs-src`, `#mc-stats-src`). Gradio would replace a visible block's whole innerHTML on
+#    every update, which restarts animations and reads as the page reloading every few seconds.
+#    Instead this script patches a visible copy in place (`#mc-jobs-view`, `#mc-stats-view`):
+#    only changed text and attributes are touched, so progress bars glide and nothing flashes.
+#    Children with `data-key` (job cards, stat pills) are matched by key, the rest by position.
+# 2. Job-card buttons are plain HTML; one delegated listener forwards a click to a hidden
+#    Gradio textbox + button, after an optional confirm().
 HEAD = """
 <script>
 (() => {
+  const patch = (a, b) => {
+    if (a.nodeType !== 1) {
+      if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
+      return;
+    }
+    for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+    sync(a, b);
+  };
+  const keyOf = (n) => (n.nodeType === 1 && n.getAttribute("data-key")) || null;
+  const sync = (parent, next) => {
+    const old = [...parent.childNodes];
+    const keyed = new Map(old.filter(keyOf).map((n) => [keyOf(n), n]));
+    const plain = old.filter((n) => !keyOf(n));
+    const wanted = [...next.childNodes];
+    wanted.forEach((n, i) => {
+      const key = keyOf(n);
+      let cur = key ? keyed.get(key) : plain.shift();
+      if (key) keyed.delete(key);
+      if (cur && cur.nodeType === n.nodeType && cur.nodeName === n.nodeName) patch(cur, n);
+      else {
+        if (cur) cur.remove();
+        cur = n.cloneNode(true);
+      }
+      if (parent.childNodes[i] !== cur) parent.insertBefore(cur, parent.childNodes[i] || null);
+    });
+    while (parent.childNodes.length > wanted.length) parent.lastChild.remove();
+  };
+  const last = {};
+  setInterval(() => {
+    for (const name of ["jobs", "stats"]) {
+      const src = document.querySelector(`#mc-${name}-src .prose`) || document.querySelector(`#mc-${name}-src`);
+      const view = document.getElementById(`mc-${name}-view`);
+      if (!src || !view) continue;
+      const html = src.innerHTML;
+      if (html === last[name] && view.dataset.synced === "1") continue;
+      const next = document.createElement("div");
+      next.innerHTML = html;
+      sync(view, next);
+      if (view.dataset.synced !== "1") view.dataset.synced = "1";
+      last[name] = html;
+    }
+  }, 250);
   const setValue = (el, value) => {
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
