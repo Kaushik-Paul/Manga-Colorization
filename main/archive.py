@@ -44,32 +44,49 @@ def natural_key(name: str) -> list:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
-def read_pages(path: Path) -> list[PageEntry]:
-    """Return image pages from a ZIP/CBZ in natural order (1, 2, 10; folders first by path)."""
+def _open_zip(path: Path) -> zipfile.ZipFile:
     try:
-        zf = zipfile.ZipFile(path)
+        return zipfile.ZipFile(path)
     except zipfile.BadZipFile as exc:
         raise ArchiveError(f"Not a ZIP/CBZ archive: {path.name}") from exc
 
-    with zf:
-        infos = []
-        total = 0
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            p = PurePosixPath(info.filename)
-            if p.is_absolute() or ".." in p.parts:
-                continue  # unsafe path: skip (reported by callers as not-a-page)
-            if p.name.startswith(".") or "__MACOSX" in p.parts or p.suffix.lower() not in IMAGE_EXTS:
-                continue
-            if info.file_size > MAX_ENTRY_BYTES:
-                raise ArchiveError(f"Page too large: {info.filename}")
-            if info.compress_size and info.file_size / info.compress_size > MAX_COMPRESSION_RATIO:
-                raise ArchiveError(f"Suspicious compression ratio: {info.filename}")
-            total += info.file_size
-            if total > MAX_TOTAL_BYTES:
-                raise ArchiveError("Archive too large when uncompressed")
-            infos.append(info)
 
-        infos.sort(key=lambda i: natural_key(i.filename))
-        return [PageEntry(index=n, name=i.filename, data=zf.read(i)) for n, i in enumerate(infos, start=1)]
+def page_names(path: Path) -> list[str]:
+    """Entry names of the image pages in natural order, without reading page data."""
+    with _open_zip(path) as zf:
+        return [i.filename for i in _page_infos(zf)]
+
+
+def read_page(path: Path, name: str) -> bytes:
+    with _open_zip(path) as zf:
+        return zf.read(name)
+
+
+def read_pages(path: Path) -> list[PageEntry]:
+    """Return image pages from a ZIP/CBZ in natural order (1, 2, 10; folders first by path)."""
+    with _open_zip(path) as zf:
+        return [PageEntry(index=n, name=i.filename, data=zf.read(i)) for n, i in enumerate(_page_infos(zf), start=1)]
+
+
+def _page_infos(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    infos = []
+    total = 0
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        p = PurePosixPath(info.filename)
+        if p.is_absolute() or ".." in p.parts:
+            continue  # unsafe path: skip (reported by callers as not-a-page)
+        if p.name.startswith(".") or "__MACOSX" in p.parts or p.suffix.lower() not in IMAGE_EXTS:
+            continue
+        if info.file_size > MAX_ENTRY_BYTES:
+            raise ArchiveError(f"Page too large: {info.filename}")
+        if info.compress_size and info.file_size / info.compress_size > MAX_COMPRESSION_RATIO:
+            raise ArchiveError(f"Suspicious compression ratio: {info.filename}")
+        total += info.file_size
+        if total > MAX_TOTAL_BYTES:
+            raise ArchiveError("Archive too large when uncompressed")
+        infos.append(info)
+
+    infos.sort(key=lambda i: natural_key(i.filename))
+    return infos

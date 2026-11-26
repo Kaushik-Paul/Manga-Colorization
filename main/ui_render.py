@@ -1,0 +1,213 @@
+"""HTML for the job list and the status bar. Pure functions (no Gradio), so they are testable.
+
+Everything user-supplied (archive names, error messages) goes through `html.escape`: the
+Space is public, and a crafted file name must not be able to inject markup or script.
+Buttons carry `data-job-action="<action>:<job id>"`; a small script in the page head forwards
+clicks to a hidden Gradio button (see `main/ui_assets.py`).
+"""
+
+from __future__ import annotations
+
+import html
+import time
+from dataclasses import dataclass
+
+from main.jobs import CANCELLED, DONE, FAILED, PACKAGING, PREPARING, QUEUED, RUNNING, WAITING_QUOTA, Job
+
+STATUS_LABELS = {
+    QUEUED: ("Queued", "queued"),
+    PREPARING: ("Preparing", "running"),
+    RUNNING: ("Colorizing", "running"),
+    WAITING_QUOTA: ("Waiting for GPU quota", "waiting"),
+    PACKAGING: ("Packaging", "running"),
+    DONE: ("Done", "done"),
+    FAILED: ("Failed", "failed"),
+    CANCELLED: ("Cancelled", "cancelled"),
+}
+
+
+def human_bytes(n: float | None) -> str:
+    if n is None:
+        return "–"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def human_duration(seconds: float | None) -> str:
+    if seconds is None or seconds < 0:
+        return "–"
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, s = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m {s:02d}s"
+    hours, m = divmod(minutes, 60)
+    return f"{hours}h {m:02d}m"
+
+
+def relative_time(ts: float | None, now: float | None = None) -> str:
+    if not ts:
+        return ""
+    delta = (now or time.time()) - ts
+    if delta < 60:
+        return "just now"
+    if delta < 3600:
+        return f"{int(delta // 60)} min ago"
+    if delta < 86400:
+        return f"{int(delta // 3600)} h ago"
+    return time.strftime("%d %b", time.gmtime(ts))
+
+
+def _button(action: str, job_id: str, label: str, kind: str = "ghost", confirm: str | None = None) -> str:
+    attrs = f'data-job-action="{html.escape(action)}:{html.escape(job_id)}"'
+    if confirm:
+        attrs += f' data-confirm="{html.escape(confirm)}"'
+    return f'<button type="button" class="mc-btn mc-btn-{kind}" {attrs}>{html.escape(label)}</button>'
+
+
+@dataclass
+class JobView:
+    job: Job
+    eta_seconds: float | None = None
+    download_url: str | None = None
+    selected: bool = False
+
+
+def job_card(view: JobView, now: float | None = None) -> str:
+    job, now = view.job, now or time.time()
+    label, tone = STATUS_LABELS.get(job.status, (job.status, "queued"))
+    pct = round(job.progress * 100)
+    name = html.escape(job.name)
+
+    meta = [human_bytes(job.size_bytes)]
+    if job.total_pages:
+        meta.append(f"{job.total_pages} pages")
+        if job.color_pages:
+            meta.append(f"{job.color_pages} already in color")
+    if job.gpu_seconds:
+        meta.append(f"GPU {human_duration(job.gpu_seconds)}")
+    meta.append(relative_time(job.created, now))
+
+    if job.status in (RUNNING, PREPARING, PACKAGING) and view.eta_seconds:
+        detail = f"{html.escape(job.message)} · about {human_duration(view.eta_seconds)} left"
+    elif job.status == WAITING_QUOTA and job.wait_until:
+        detail = f"{html.escape(job.message)} (in {human_duration(job.wait_until - now)})"
+    elif job.status == DONE and job.started and job.finished:
+        detail = f"{html.escape(job.message)} in {human_duration(job.finished - job.started)}"
+    else:
+        detail = html.escape(job.message or "")
+    if job.failed_pages:
+        detail += f' <span class="mc-warn">· {len(job.failed_pages)} pages kept uncolored</span>'
+
+    actions = []
+    if job.status == DONE and view.download_url:
+        actions.append(
+            f'<a class="mc-btn mc-btn-primary" href="{html.escape(view.download_url)}" '
+            f'rel="noopener" download>Download {html.escape(_ext(job.name))}</a>'
+        )
+    if job.status in (DONE, RUNNING, PACKAGING) or (job.status == WAITING_QUOTA and job.done_pages):
+        actions.append(_button("preview", job.id, "Preview"))
+    if job.status in (QUEUED, PREPARING, RUNNING, WAITING_QUOTA):
+        actions.append(_button("cancel", job.id, "Cancel", confirm=f"Cancel colorizing “{job.name}”?"))
+    if job.status in (FAILED, CANCELLED):
+        actions.append(_button("retry", job.id, "Resume", kind="primary"))
+    if job.status in (DONE, FAILED, CANCELLED, QUEUED, WAITING_QUOTA):
+        actions.append(
+            _button(
+                "delete",
+                job.id,
+                "Delete",
+                kind="danger",
+                confirm=f"Delete “{job.name}” and its files from storage? This can't be undone.",
+            )
+        )
+
+    error = ""
+    if job.status == FAILED and job.error:
+        error = f'<details class="mc-error"><summary>Details</summary><pre>{html.escape(job.error)}</pre></details>'
+
+    progress = ""
+    if job.status not in (DONE, CANCELLED) or pct < 100:
+        progress = (
+            f'<div class="mc-progress mc-progress-{tone}" role="progressbar" aria-valuenow="{pct}" '
+            f'aria-valuemin="0" aria-valuemax="100"><span style="width:{pct}%"></span></div>'
+        )
+    counts = f"{job.done_pages}/{job.to_color} pages" if job.to_color and job.status != DONE else ""
+
+    return f"""
+<article class="mc-job mc-job-{tone}{" mc-job-selected" if view.selected else ""}" data-job-id="{html.escape(job.id)}">
+  <header class="mc-job-head">
+    <h3 class="mc-job-name" title="{name}">{name}</h3>
+    <span class="mc-chip mc-chip-{tone}">{html.escape(label)}</span>
+  </header>
+  {progress}
+  <div class="mc-job-detail"><span>{detail}</span><span class="mc-job-count">{counts}</span></div>
+  <div class="mc-job-meta">{" · ".join(html.escape(m) for m in meta if m)}</div>
+  {error}
+  <div class="mc-job-actions">{"".join(actions)}</div>
+</article>"""
+
+
+def _ext(name: str) -> str:
+    return name.rsplit(".", 1)[-1].upper() if "." in name else "file"
+
+
+def job_list(views: list[JobView], now: float | None = None) -> str:
+    if not views:
+        return """
+<div class="mc-empty">
+  <div class="mc-empty-art">🎨</div>
+  <p><strong>No archives yet.</strong></p>
+  <p>Drop a ZIP or CBZ on the left. Colored pages (like the cover) guide the colors,
+  and the finished archive keeps the exact same name.</p>
+</div>"""
+    return '<div class="mc-jobs">' + "".join(job_card(v, now) for v in views) + "</div>"
+
+
+def stat_pill(label: str, value: str, tone: str = "", hint: str = "", fill: float | None = None) -> str:
+    bar = ""
+    if fill is not None:
+        pct = max(0, min(100, round(fill * 100)))
+        bar = f'<div class="mc-meter"><span style="width:{pct}%"></span></div>'
+    title = f' title="{html.escape(hint)}"' if hint else ""
+    return (
+        f'<div class="mc-stat mc-stat-{tone}"{title}><div class="mc-stat-label">{html.escape(label)}</div>'
+        f'<div class="mc-stat-value">{html.escape(value)}</div>{bar}</div>'
+    )
+
+
+def status_bar(
+    gpu_used_s: float,
+    gpu_budget_s: float,
+    storage_bytes: int | None,
+    storage_limit_bytes: int,
+    worker_state: str,
+) -> str:
+    gpu_fill = gpu_used_s / gpu_budget_s if gpu_budget_s else 0
+    gpu_tone = "warn" if gpu_fill > 0.85 else ""
+    pills = [
+        stat_pill(
+            "GPU, last 24 h",
+            f"{gpu_used_s / 60:.1f} / {gpu_budget_s / 60:.0f} min",
+            gpu_tone,
+            "Measured GPU time of this app's jobs. ZeroGPU's own daily quota is 40 min.",
+            gpu_fill,
+        ),
+    ]
+    if storage_bytes is not None:
+        fill = storage_bytes / storage_limit_bytes
+        pills.append(
+            stat_pill(
+                "Bucket storage",
+                f"{human_bytes(storage_bytes)} / {human_bytes(storage_limit_bytes)}",
+                "warn" if fill > 0.85 else "",
+                "Whole bucket (shared with other projects). Files auto-delete after 30 days.",
+                fill,
+            )
+        )
+    pills.append(stat_pill("Worker", worker_state, "live" if worker_state.startswith("Colorizing") else ""))
+    return '<div class="mc-stats">' + "".join(pills) + "</div>"

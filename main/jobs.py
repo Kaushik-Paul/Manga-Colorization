@@ -391,6 +391,7 @@ class Worker:
                 self.store.wakeup.clear()
                 continue
             self.run_job(job.id)
+            self.cleanup()
 
     # ---- one job ----
 
@@ -461,7 +462,7 @@ class Worker:
             status=RUNNING,
             started=job.started or time.time(),
             done_pages=finished_pages,
-            message=f"Colorizing ({finished_pages}/{len(gray)} pages)",
+            message="Colorizing",
         )
 
         failed = list(job.failed_pages)
@@ -490,7 +491,7 @@ class Worker:
                 done_pages=finished_pages,
                 gpu_seconds=round(job.gpu_seconds + gpu_seconds, 1),
                 failed_pages=failed,
-                message=f"Colorizing ({finished_pages}/{len(gray)} pages)",
+                message="Colorizing",
             )
             if self.on_progress:
                 self.on_progress(job)
@@ -510,7 +511,7 @@ class Worker:
             finished=time.time(),
             message=f"Done: {len(gray)} pages colored{note}",
         )
-        (ws / "source.zip").unlink(missing_ok=True)  # colored pages stay for previews until cleanup
+        # source.zip and the colored pages stay on local disk for previews until `cleanup`.
 
     # ---- helpers ----
 
