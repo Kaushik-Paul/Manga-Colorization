@@ -1,0 +1,170 @@
+"""Theme, CSS and the page-head script for the Gradio app."""
+
+from __future__ import annotations
+
+import gradio as gr
+
+THEME = gr.themes.Soft(
+    primary_hue="indigo",
+    secondary_hue="pink",
+    neutral_hue="slate",
+    radius_size="lg",
+    font=[gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"],
+    font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "ui-monospace", "monospace"],
+).set(
+    body_background_fill="var(--mc-bg)",
+    body_background_fill_dark="var(--mc-bg)",
+    block_border_width="0px",
+    block_shadow="none",
+    button_primary_background_fill="linear-gradient(135deg, #6366f1, #ec4899)",
+    button_primary_background_fill_hover="linear-gradient(135deg, #4f46e5, #db2777)",
+    button_primary_background_fill_dark="linear-gradient(135deg, #6366f1, #ec4899)",
+    button_primary_background_fill_hover_dark="linear-gradient(135deg, #818cf8, #f472b6)",
+    button_primary_text_color="white",
+    button_primary_text_color_dark="white",
+)
+
+CSS = """
+:root {
+  --mc-bg: #f6f7fb;
+  --mc-card: #ffffff;
+  --mc-border: #e5e7f0;
+  --mc-text: #111827;
+  --mc-muted: #6b7280;
+  --mc-accent: #6366f1;
+  --mc-accent-2: #ec4899;
+  --mc-ok: #10b981;
+  --mc-warn: #f59e0b;
+  --mc-bad: #ef4444;
+  --mc-shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 8px 24px -12px rgba(16, 24, 40, .12);
+}
+.dark {
+  --mc-bg: #0b0d14;
+  --mc-card: #141824;
+  --mc-border: #232a3b;
+  --mc-text: #e5e7eb;
+  --mc-muted: #9ca3af;
+  --mc-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 32px -16px rgba(0, 0, 0, .6);
+}
+.gradio-container { max-width: 1240px !important; margin: 0 auto !important; }
+footer { display: none !important; }
+.mc-hidden { display: none !important; }
+
+/* ---------- header ---------- */
+.mc-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 4px 4px; }
+.mc-brand { display: flex; align-items: center; gap: 12px; }
+.mc-logo { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; font-size: 22px;
+  background: linear-gradient(135deg, var(--mc-accent), var(--mc-accent-2)); box-shadow: var(--mc-shadow); }
+.mc-title { margin: 0; font-size: 22px; font-weight: 750; letter-spacing: -.02em; color: var(--mc-text); }
+.mc-sub { margin: 2px 0 0; color: var(--mc-muted); font-size: 13.5px; }
+
+/* ---------- stat pills ---------- */
+.mc-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.mc-stat { background: var(--mc-card); border: 1px solid var(--mc-border); border-radius: 14px; padding: 10px 14px;
+  box-shadow: var(--mc-shadow); }
+.mc-stat-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--mc-muted); }
+.mc-stat-value { font-size: 16px; font-weight: 650; color: var(--mc-text); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.mc-stat-live .mc-stat-value::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--mc-ok); margin-right: 7px; vertical-align: middle; animation: mc-pulse 1.6s infinite; }
+.mc-stat-warn .mc-stat-value { color: var(--mc-warn); }
+.mc-meter { height: 4px; border-radius: 99px; background: var(--mc-border); margin-top: 8px; overflow: hidden; }
+.mc-meter span { display: block; height: 100%; border-radius: 99px;
+  background: linear-gradient(90deg, var(--mc-accent), var(--mc-accent-2)); }
+.mc-stat-warn .mc-meter span { background: var(--mc-warn); }
+@keyframes mc-pulse { 0% { box-shadow: 0 0 0 0 rgba(16,185,129,.6);} 70% { box-shadow: 0 0 0 7px rgba(16,185,129,0);} 100% { box-shadow: 0 0 0 0 rgba(16,185,129,0);} }
+
+/* ---------- panels ---------- */
+.mc-panel { background: var(--mc-card) !important; border: 1px solid var(--mc-border) !important;
+  border-radius: 18px !important; padding: 18px !important; box-shadow: var(--mc-shadow) !important; }
+.mc-panel-title { margin: 0 0 4px; font-weight: 700; font-size: 16px; color: var(--mc-text); }
+.mc-panel-sub { margin: 0 0 12px; color: var(--mc-muted); font-size: 13px; }
+.mc-upload { min-height: 190px; }
+.mc-upload .wrap { font-size: 14px; }
+
+/* ---------- job cards ---------- */
+.mc-jobs { display: flex; flex-direction: column; gap: 12px; }
+.mc-job { border: 1px solid var(--mc-border); border-radius: 16px; padding: 14px 16px; background: var(--mc-card);
+  box-shadow: var(--mc-shadow); transition: border-color .2s, transform .2s; }
+.mc-job:hover { border-color: color-mix(in srgb, var(--mc-accent) 45%, var(--mc-border)); }
+.mc-job-selected { border-color: var(--mc-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--mc-accent) 20%, transparent); }
+.mc-job-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.mc-job-name { margin: 0; font-size: 15px; font-weight: 650; color: var(--mc-text); word-break: break-word; line-height: 1.35; }
+.mc-chip { flex: none; font-size: 11.5px; font-weight: 650; padding: 3px 10px; border-radius: 99px; white-space: nowrap; }
+.mc-chip-queued { background: color-mix(in srgb, var(--mc-muted) 16%, transparent); color: var(--mc-muted); }
+.mc-chip-running { background: color-mix(in srgb, var(--mc-accent) 15%, transparent); color: var(--mc-accent); }
+.mc-chip-waiting { background: color-mix(in srgb, var(--mc-warn) 18%, transparent); color: var(--mc-warn); }
+.mc-chip-done { background: color-mix(in srgb, var(--mc-ok) 16%, transparent); color: var(--mc-ok); }
+.mc-chip-failed { background: color-mix(in srgb, var(--mc-bad) 15%, transparent); color: var(--mc-bad); }
+.mc-chip-cancelled { background: color-mix(in srgb, var(--mc-muted) 16%, transparent); color: var(--mc-muted); }
+.mc-progress { height: 8px; border-radius: 99px; background: var(--mc-border); overflow: hidden; margin: 12px 0 8px; }
+.mc-progress span { display: block; height: 100%; border-radius: 99px; transition: width .6s ease;
+  background: linear-gradient(90deg, var(--mc-accent), var(--mc-accent-2)); }
+.mc-progress-running span { background-size: 200% 100%;
+  background-image: linear-gradient(90deg, var(--mc-accent), var(--mc-accent-2), var(--mc-accent));
+  animation: mc-flow 2.4s linear infinite; }
+.mc-progress-waiting span { background: var(--mc-warn); }
+.mc-progress-failed span { background: var(--mc-bad); }
+@keyframes mc-flow { from { background-position: 0 0; } to { background-position: -200% 0; } }
+.mc-job-detail { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--mc-text); margin-top: 6px; }
+.mc-job-count { color: var(--mc-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mc-job-meta { font-size: 12px; color: var(--mc-muted); margin-top: 4px; }
+.mc-warn { color: var(--mc-warn); }
+.mc-error { margin-top: 8px; font-size: 12px; color: var(--mc-bad); }
+.mc-error pre { white-space: pre-wrap; font-size: 11.5px; margin: 6px 0 0; }
+.mc-job-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.mc-btn { font: inherit; font-size: 13px; font-weight: 600; border-radius: 10px; padding: 6px 14px; cursor: pointer;
+  border: 1px solid var(--mc-border); background: transparent; color: var(--mc-text); text-decoration: none !important;
+  transition: background .15s, border-color .15s, transform .05s; }
+.mc-btn:hover { background: color-mix(in srgb, var(--mc-accent) 8%, transparent); border-color: var(--mc-accent); }
+.mc-btn:active { transform: translateY(1px); }
+.mc-btn-primary { border: 0; color: #fff !important; background: linear-gradient(135deg, var(--mc-accent), var(--mc-accent-2)); }
+.mc-btn-primary:hover { filter: brightness(1.08); background: linear-gradient(135deg, var(--mc-accent), var(--mc-accent-2)); }
+.mc-btn-danger { color: var(--mc-bad); }
+.mc-btn-danger:hover { background: color-mix(in srgb, var(--mc-bad) 10%, transparent); border-color: var(--mc-bad); }
+.mc-empty { text-align: center; padding: 40px 20px; color: var(--mc-muted); border: 1.5px dashed var(--mc-border); border-radius: 16px; }
+.mc-empty-art { font-size: 40px; margin-bottom: 6px; }
+.mc-empty p { margin: 4px 0; }
+
+/* ---------- login ---------- */
+.mc-login-wrap { min-height: 78vh; display: grid !important; place-items: center; }
+.mc-login { width: min(420px, 92vw); margin: 0 auto; padding: 30px 28px !important; }
+.mc-login-head { text-align: center; margin-bottom: 8px; }
+.mc-login-head .mc-logo { margin: 0 auto 12px; width: 56px; height: 56px; font-size: 28px; border-radius: 16px; }
+.mc-login-head h1 { margin: 0; font-size: 24px; font-weight: 750; letter-spacing: -.02em; color: var(--mc-text); }
+.mc-login-head p { margin: 6px 0 0; color: var(--mc-muted); font-size: 14px; }
+.mc-login-error p { color: var(--mc-bad) !important; text-align: center; margin: 4px 0 0; font-size: 13px; }
+.mc-note, .mc-note * { color: var(--mc-muted) !important; font-size: 12.5px !important; }
+.mc-note strong { color: var(--mc-text) !important; }
+.mc-preview-head { align-items: flex-start !important; }
+.mc-note p { margin: 0; }
+
+@media (max-width: 760px) {
+  .mc-header { flex-direction: column; align-items: flex-start; }
+}
+"""
+
+# Job-card buttons are plain HTML (re-rendered every few seconds); one delegated listener
+# forwards a click to a hidden Gradio textbox + button, after an optional confirm().
+HEAD = """
+<script>
+(() => {
+  const setValue = (el, value) => {
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-job-action]");
+    if (!button) return;
+    event.preventDefault();
+    const message = button.getAttribute("data-confirm");
+    if (message && !window.confirm(message)) return;
+    const box = document.querySelector("#mc-action textarea, #mc-action input");
+    const trigger = document.querySelector("#mc-action-go");
+    if (!box || !trigger) return;
+    setValue(box, button.getAttribute("data-job-action") + ":" + Date.now());
+    setTimeout(() => trigger.click(), 30);
+  });
+})();
+</script>
+"""

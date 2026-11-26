@@ -55,6 +55,11 @@ class Settings:
     storage_prefix: str = os.environ.get("STORAGE_PREFIX", "colorization")
     local_storage: str = os.environ.get("LOCAL_STORAGE_DIR", "output/storage")
 
+    # Jobs
+    daily_gpu_budget_minutes: float = _float("DAILY_GPU_BUDGET_MINUTES", 36)  # ZeroGPU PRO quota is 40
+    work_dir: str = os.environ.get("WORK_DIR", "/tmp/manga-colorizer")
+    max_upload_mb: int = _int("MAX_UPLOAD_MB", 1024)
+
     # Input limits
     max_reference_images: int = _int("MAX_REFERENCE_IMAGES", 64)
     max_image_pixels: int = _int("MAX_IMAGE_PIXELS", 40_000_000)
