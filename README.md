@@ -1,15 +1,3 @@
----
-title: Manga Colorizer
-emoji: 🎨
-colorFrom: indigo
-colorTo: pink
-sdk: gradio
-sdk_version: 5.49.1
-python_version: "3.12"
-app_file: main/app.py
-pinned: false
----
-
 # Manga Colorizer
 
 Upload a ZIP/CBZ of grayscale manga pages and get back the same archive, colored. The output
@@ -114,7 +102,7 @@ uv sync                                   # local tooling (no torch)
 cp .env.example .env                      # HF_SPACE_ID, APP_PASSWORD, GCP_* (see .env.example)
 uv run pytest                             # unit tests with a fake GPU and folder storage
 uv run python -m main.scripts.ui_dev      # the real UI with a fake colorizer, password "dev"
-uv run python -m main.scripts.deploy_space   # upload main/ to the Space
+uv run python -m main.scripts.deploy_space   # upload main/ to the Space (adds the Space header)
 uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # spends GPU quota
 ```
 

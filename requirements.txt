@@ -1,4 +1,5 @@
-# Hugging Face Space runtime (ZeroGPU). Gradio itself comes from `sdk_version` in README.md.
+# Hugging Face Space runtime (ZeroGPU). Gradio itself comes from `sdk_version` in the Space header
+# (SPACE_METADATA in main/scripts/deploy_space.py, which follows the pyproject.toml pin).
 # Do NOT add `diffusers`: main/vendor/diffusers (Cobra's fork) must be the one imported.
 torch==2.8.0
 torchvision==0.23.0
