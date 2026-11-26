@@ -57,6 +57,16 @@ Per page the model colors a 704×928-class version guided by the colored referen
 generic scene library for background variety). The final page then takes line art, text and
 screentone from the original at full resolution and only color from the model.
 
+## GPU quota
+
+The status bar shows the real ZeroGPU quota left today, the same number as
+huggingface.co/settings/billing (all your Spaces included), read with `HF_TOKEN` from the
+Hub's billing usage stream (`main/quota.py`). The worker re-reads it before and after each job
+and every minute while running, and pauses a job `GPU_QUOTA_RESERVE_MINUTES` before the quota
+runs out (past zero ZeroGPU can bill prepaid credits), continuing after the daily reset. That
+endpoint isn't a documented API: if it can't be read, the pill is hidden and the worker falls
+back to a rolling 24 h budget of its own measured use.
+
 ## Space secrets
 
 | Secret | What |
@@ -66,7 +76,8 @@ screentone from the original at full resolution and only color from the model.
 | `GCP_SERVICE_ACCOUNT_BASE64` | Base64 of the GCS service-account JSON key |
 | `GCP_BUCKET_NAME` | Bucket; everything lives under `colorization/` |
 
-Optional variables (defaults in `main/config.py`): `DAILY_GPU_BUDGET_MINUTES` (36),
+Optional variables (defaults in `main/config.py`): `GPU_QUOTA_RESERVE_MINUTES` (3),
+`DAILY_GPU_BUDGET_MINUTES` (36, fallback only),
 `MAX_PAGES_PER_CALL` (4), `MAX_UPLOAD_MB` (1024), `STORAGE_PREFIX` (`colorization`).
 
 ## Project layout
