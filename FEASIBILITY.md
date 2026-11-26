@@ -1,0 +1,82 @@
+# Feasibility: model choice and test protocol
+
+**Date:** 2026-11-26 · **Status:** model port done (imports and model construction verified); all inference testing happens on ZeroGPU.
+This document supersedes the model choice in `PLAN.md` (which assumed ColorFlow). The rest of
+`PLAN.md` (job engine, ZIP contract, test suites) still applies, with the backend swapped.
+
+## 1. Hard constraints
+
+| Constraint | Value | Source |
+|---|---|---|
+| ZeroGPU quota (PRO) | **40 min/day** included, resets 24 h after first use | [HF ZeroGPU docs](https://huggingface.co/docs/hub/spaces-zerogpu) |
+| GPU | `large` = half RTX Pro 6000 Blackwell, 48 GB (1× quota); `xlarge` = 96 GB (2× quota) | same |
+| Runtime | Gradio SDK only; Python 3.10.13 / 3.12.12; PyTorch 2.8–2.13 | same |
+| Overage | prepaid credits at $1 / 10 min, **billed automatically** once quota is used up | same |
+| Budget per page for 200 pages/day | **≤ 12 s** charged GPU time per page (incl. call overhead) | 2400 s / 200 |
+| Budget per page for 100 pages/day | ≤ 24 s | 2400 s / 100 |
+
+Overage is automatic if the account has credits. Keep the credit balance at $0 until we decide
+to allow overage; the app's own budget guard comes later (PLAN.md §4).
+
+## 2. Options considered
+
+| Option | Code / weights license | Built for | Consistency mechanism | Status on ZeroGPU | Verdict |
+|---|---|---|---|---|---|
+| **Cobra** (SIGGRAPH 2025, same authors as ColorFlow) | **Apache-2.0** / Apache-2.0; base PixArt-α (OpenRAIL++) | Comic line art and screentoned pages ("shadow" mode) | Retrieves up to 200+ reference patches per page (CLIP similarity, KV-cached causal sparse DiT) | Official Space is in BUILD_ERROR; **we ported it** to torch 2.8 / py3.12 | **Test first** |
+| ColorFlow (plan's original pick) | **Academic Software Licence** (non-commercial *academic* use) | Manga sequences | Retrieval, but ≤ 12 references, 3-stage SD pipeline | Official Space in BUILD_ERROR; torch 2.0 → 2.8 port needed; a user reported ~550 s/image on a 4090 | Fallback only. Its successor Cobra reports better color-ID consistency in its paper |
+| MangaNinja (CVPR 2025) | Unclear: GitHub declares none; a third party reports CC BY-NC | Single-character line art with a matching reference | Patch matching + manual point hints | Community Spaces in RUNTIME_ERROR | Weak fit for multi-character pages |
+| FLUX.2 [klein] 4B (multi-reference image editing) | **Apache-2.0** (4B only; 9B is non-commercial) | General image editing, not manga colorization | Pass character sheets as reference images plus a prompt | Should fit easily; diffusers support | **Plan B** if Cobra quality or speed fails. Risk: may alter line art or text (mitigated by the detail-restore post-process below) |
+| Automatic colorizers without references (e.g. manga-colorization-v2) | varies | Fast, even on CPU | None | n/a | Rejected: no character consistency, which is requirement #1 |
+
+Why Cobra first: it is the only candidate that (a) is licensed for your use without
+interpretation questions, (b) was trained specifically for comic colorization with large
+reference sets, which is exactly the "same character, same colors across 200 pages" problem,
+and (c) has a small footprint. It needs about 7.6 GB of weights. PixArt's 19 GB T5 text
+encoder is skipped because Cobra ships precomputed prompt embeddings.
+
+Speed is **unknown** until measured. Cobra defaults to 10 sampling steps at about 0.6–0.7 MP
+(15 aspect-ratio buckets from 800×800 to 576×1184), followed by a 1.5× guided super-resolution.
+
+## 3. How character consistency works with Cobra (and what you need to provide)
+
+Cobra does **not** identify characters. For each page it splits the page into 4 overlapping
+quadrants, finds the most similar colored reference patches (CLIP), and conditions the
+colorization on them. Consistency therefore depends on the **reference library** you give it:
+
+1. **Series reference library (required):** colored images of the cast. Good sources are
+   official color pages, covers, anime screenshots, or pages you colored yourself. Aim for
+   3–10 images covering the main characters and their usual outfits.
+2. **Chaining (optional, tested via `--chain`):** feed approved colored pages back as
+   references for later pages in the chapter. This propagates the chapter's palette.
+3. The character-ID registry and abstention logic in PLAN.md is deferred. It is only worth
+   building if the gate-G3 test shows identity swaps that a better reference library can't fix.
+
+## 4. Test protocol (spends quota; run in order and stop at a failure)
+
+All runs go to a **private** Space (`main/scripts/deploy_space.py` refuses public ones).
+Record quota on https://huggingface.co/settings/billing before and after each step.
+
+| Step | What | Quota estimate | Pass criteria |
+|---|---|---|---|
+| T1 | Deploy; colorize Cobra's example pages on the Space (G2) | ~1–2 min | Space builds; GPU call succeeds twice in a row; peak VRAM recorded |
+| T2 | 4–8 pages of **your** manga + 3–10 colored references, steps 10, top-k 3 | ~2–4 min | Colors follow the references; text and lines readable |
+| T3 | Throughput matrix: steps {6, 10, 16} × chunk size {1, 4}, ~4 pages each | ~5–10 min | Measured s/page ≤ 12 (200/day) or ≤ 24 (100/day) at acceptable quality |
+| T4 | 20–30 consecutive pages, with and without `--chain` (G3) | ~5–10 min | Same character keeps hair, eye and skin colors; no identity swaps |
+
+Total: under about 25 min, i.e. within one day's quota.
+
+**Decision after T3/T4:**
+- Quality OK and ≤ 12 s/page → build the full app on Cobra (PLAN.md §4 architecture).
+- Quality OK, 12–24 s/page → 100–200 pages/day by splitting across quota windows,
+  lowering steps, or paying credits for the excess. You decide which.
+- Quality not OK → run the same protocol with FLUX.2 [klein] 4B behind the same backend
+  interface (`main/colorizer/base.py`).
+
+## 5. Results
+
+| Step | Date | Result | Evidence |
+|---|---|---|---|
+| T1 | | NOT_RUN | |
+| T2 | | NOT_RUN | |
+| T3 | | NOT_RUN | |
+| T4 | | NOT_RUN | |

@@ -1,0 +1,166 @@
+"""Manga Colorization — ZeroGPU feasibility probe (Gradio).
+
+This is the gate-G1/G2/G4 test app, not the product UI. It exposes one GPU function
+that colorizes a small chunk of pages against a set of colored reference images and
+reports per-stage timings, so `main/scripts/benchmark.py` can measure real
+ZeroGPU cost per page before the batch pipeline is built.
+
+Usage:
+    Local (CPU, slow):  uv run python main/app.py
+    Space:              app_file in README.md front matter points here.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+# `spaces` must be imported before torch / CUDA on ZeroGPU.
+import spaces  # noqa: E402,I001
+
+import json  # noqa: E402
+import logging  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+
+import gradio as gr  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from main.config import settings  # noqa: E402
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(message)s", datefmt="%H:%M:%S")
+for _lib in ("httpx", "httpcore", "PIL", "transformers", "torch", "gradio", "urllib3"):
+    logging.getLogger(_lib).setLevel(logging.WARNING)
+log = logging.getLogger("app")
+
+Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
+
+from main.colorizer.base import ColorizeParams  # noqa: E402
+from main.colorizer.cobra import CobraColorizer, restore_original_detail  # noqa: E402
+
+BACKEND = CobraColorizer()  # loads all weights at startup (CPU side on ZeroGPU)
+
+
+def _gpu_duration(pages, references, params) -> int:
+    estimate = settings.gpu_base_seconds + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
+    return int(min(settings.gpu_max_duration, max(20, estimate)))
+
+
+@spaces.GPU(duration=_gpu_duration)
+def _colorize_on_gpu(pages: list[Image.Image], references: list[Image.Image], params: ColorizeParams):
+    """Only CUDA work happens here. Inputs/outputs are PIL images and plain dicts
+    (picklable, CPU-side) so nothing CUDA crosses the ZeroGPU process boundary."""
+    import torch
+
+    entered = time.time()
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
+    t = time.perf_counter()
+    results = BACKEND.colorize_batch(pages, references, params)
+    gpu_info = {
+        "gpu_entered_unix": entered,
+        "gpu_function_seconds": round(time.perf_counter() - t, 3),
+    }
+    if torch.cuda.is_available():
+        gpu_info["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
+        gpu_info["gpu_name"] = torch.cuda.get_device_name(0)
+    return [(r.image, r.timings, r.info) for r in results], gpu_info
+
+
+def _open(files) -> list[tuple[str, Image.Image]]:
+    out = []
+    for f in files or []:
+        path = f if isinstance(f, str) else f.name
+        img = Image.open(path)
+        img.load()
+        out.append((Path(path).name, img))
+    return out
+
+
+def colorize_pages(page_files, reference_files, style, steps, top_k, seed, preserve_detail):
+    """API: /colorize_pages. Returns (output files, JSON report string)."""
+    pages = _open(page_files)
+    refs = _open(reference_files)
+    if not pages:
+        raise gr.Error("Upload at least one page.")
+    if not refs:
+        raise gr.Error("Upload at least one colored reference image.")
+    if len(pages) > settings.max_pages_per_call:
+        raise gr.Error(f"At most {settings.max_pages_per_call} pages per call (MAX_PAGES_PER_CALL).")
+    if len(refs) > settings.max_reference_images:
+        raise gr.Error(f"At most {settings.max_reference_images} reference images (MAX_REFERENCE_IMAGES).")
+
+    params = ColorizeParams(style=style, steps=int(steps), top_k=int(top_k), seed=int(seed))
+    requested = time.time()
+    results, gpu_info = _colorize_on_gpu([p for _, p in pages], [r for _, r in refs], params)
+    returned = time.time()
+
+    out_dir = Path(tempfile.mkdtemp(prefix="colorized_"))
+    files, page_reports = [], []
+    for (name, src), (image, timings, info) in zip(pages, results, strict=True):
+        stem = Path(name).stem
+        raw_path = out_dir / f"{stem}.png"
+        image.save(raw_path)
+        files.append(str(raw_path))
+        if preserve_detail:
+            detail_path = out_dir / f"{stem}_detail.png"
+            restore_original_detail(src, image).save(detail_path)
+            files.append(str(detail_path))
+        page_reports.append({"page": name, "timings": timings, **info})
+
+    report = {
+        "backend": BACKEND.describe(),
+        "params": params.to_dict(),
+        "pages": len(pages),
+        "references": len(refs),
+        # Wall time from requesting the GPU to getting results back: includes queueing and
+        # ZeroGPU acquisition. Quota is charged on effective GPU time, which is at least
+        # gpu_function_seconds; check the HF billing page for the authoritative number.
+        "request_to_return_seconds": round(returned - requested, 3),
+        "queue_and_acquire_seconds": round(gpu_info["gpu_entered_unix"] - requested, 3),
+        **{k: v for k, v in gpu_info.items() if k != "gpu_entered_unix"},
+        "requested_duration_seconds": _gpu_duration(pages, refs, params),
+        "page_reports": page_reports,
+    }
+    return files, json.dumps(report, indent=2)
+
+
+def build_ui() -> gr.Blocks:
+    with gr.Blocks(title="Manga Colorization Probe") as demo:
+        gr.Markdown(
+            "## Manga Colorization — feasibility probe (Cobra on ZeroGPU)\n"
+            "Upload grayscale pages and colored reference images of the same series. "
+            f"Up to {settings.max_pages_per_call} pages per run; every run uses your ZeroGPU quota."
+        )
+        with gr.Row():
+            with gr.Column():
+                page_files = gr.File(label="Pages (grayscale)", file_count="multiple", file_types=["image"])
+                reference_files = gr.File(label="Colored references", file_count="multiple", file_types=["image"])
+                style = gr.Radio(list(BACKEND.styles), value=next(iter(BACKEND.styles)), label="Input style",
+                                 info="shadow = screentoned manga pages, line = clean line art")
+                with gr.Row():
+                    steps = gr.Slider(1, 50, value=10, step=1, label="Steps")
+                    top_k = gr.Slider(1, 50, value=3, step=1, label="Top-K refs per quadrant")
+                    seed = gr.Number(value=0, precision=0, label="Seed")
+                preserve_detail = gr.Checkbox(
+                    value=True, label="Also output a version with original line art/text detail"
+                )
+                run = gr.Button("Colorize", variant="primary")
+            with gr.Column():
+                outputs = gr.File(label="Results", file_count="multiple")
+                report = gr.Code(label="Report", language="json")
+        run.click(
+            colorize_pages,
+            inputs=[page_files, reference_files, style, steps, top_k, seed, preserve_detail],
+            outputs=[outputs, report],
+            api_name="colorize_pages",
+        )
+    return demo
+
+
+if __name__ == "__main__":
+    build_ui().queue(default_concurrency_limit=1).launch()
