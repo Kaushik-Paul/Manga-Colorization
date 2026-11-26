@@ -239,7 +239,8 @@ def status_bar(
                 "Bucket storage",
                 f"{human_bytes(storage_bytes)} / {human_bytes(storage_limit_bytes)}",
                 "warn" if fill > 0.85 else "",
-                "Whole bucket (shared with other projects); free tier 5 GB. Files auto-delete after 30 days.",
+                "This project's own bucket. Free tier: 5 GB across all your US-region buckets. "
+                "Files auto-delete after 30 days.",
                 fill,
             )
         )
