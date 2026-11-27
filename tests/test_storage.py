@@ -3,7 +3,16 @@ from urllib.parse import unquote
 
 import pytest
 
-from main.storage import Layout, LocalStorage, StorageError, check_file_name, content_disposition, read_json, write_json
+from main.storage import (
+    Layout,
+    LocalStorage,
+    StorageError,
+    check_file_name,
+    colored_name,
+    content_disposition,
+    read_json,
+    write_json,
+)
 
 ODD_NAMES = [
     "[Urakan] Tomo Mama Ijiri - Playing With Yuuko Mama [English].zip",
@@ -48,6 +57,21 @@ def test_content_disposition_round_trips_utf8_name(name):
 def test_brackets_survive_in_ascii_fallback():
     name = ODD_NAMES[0]
     assert f'filename="{name}"' in content_disposition(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("[Group] Title v01.cbz", "[Group] Title v01 (colored).cbz"),
+        ("漫画 第1話.zip", "漫画 第1話 (colored).zip"),
+        ("Vol.2 Ch.10.cbz", "Vol.2 Ch.10 (colored).cbz"),
+        ("archive", "archive (colored)"),
+        (".cbz", ".cbz (colored)"),
+        ("Title (colored).cbz", "Title (colored).cbz"),
+    ],
+)
+def test_colored_name(name, expected):
+    assert colored_name(name) == expected
 
 
 def test_json_and_prefix_ops(tmp_path):

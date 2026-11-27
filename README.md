@@ -1,10 +1,11 @@
 # Manga Colorizer
 
 Upload a ZIP/CBZ of grayscale manga pages and get back the same archive, colored. The output
-keeps the exact file name (brackets, unicode and all), every entry name, the page order and any
-non-image files such as `ComicInfo.xml`. Pages that are already in color (like the cover) are
-kept byte for byte and guide the colors, so characters keep their hair and outfit colors across
-pages.
+keeps the exact file name (brackets, unicode and all) with ` (colored)` added before the
+extension, so `[Group] Title v01.cbz` downloads as `[Group] Title v01 (colored).cbz`. It also
+keeps every entry name, the page order and any non-image files such as `ComicInfo.xml`. Pages
+that are already in color (like the cover) are kept byte for byte and guide the colors, so
+characters keep their hair and outfit colors across pages.
 
 It runs on a Hugging Face ZeroGPU Space (PRO quota, about 2.9 GPU-seconds per page, so roughly
 600–700 pages a day) with Google Cloud Storage for uploads, results and job state. Nothing
@@ -21,8 +22,8 @@ model choice and the quality and speed decisions.
    - **Background variety:** colors from a generic scene library.
    - **Carry colors from page to page:** experimental, off by default.
 4. Press **Start colorizing**. You can close the tab; the job runs on the server.
-5. When the card says **Done**, use **Download** (same name as the upload) or **Preview**. Preview
-   shows each page next to its original with a slider.
+5. When the card says **Done**, use **Download** (the upload's name plus ` (colored)`) or
+   **Preview**. Preview shows each page next to its original with a slider.
 
 Jobs survive closed tabs, other devices and Space restarts. Each batch of 16 pages is
 checkpointed, so an interrupted job continues where it stopped. When the daily GPU quota runs

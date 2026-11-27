@@ -37,7 +37,7 @@ from PIL import Image
 from main.archive import ArchiveError, PageEntry, read_pages
 from main.colorizer.postprocess import DEFAULT_PRESET, PRESETS, restore_original_detail
 from main.references import color_fraction
-from main.storage import Layout, Storage, check_file_name, read_json, write_json
+from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
 log = logging.getLogger(__name__)
 
@@ -350,7 +350,9 @@ class JobStore:
         job = self.get(job_id)
         if not job or not (job.status == DONE or job.partial_pages):
             return None
-        return self.storage.download_url(self.layout.colored(job.id, job.name), job.name, DOWNLOAD_URL_TTL)
+        return self.storage.download_url(
+            self.layout.colored(job.id, job.name), colored_name(job.name), DOWNLOAD_URL_TTL
+        )
 
     def next_runnable(self, now: float | None = None) -> Job | None:
         now = time.time() if now is None else now
