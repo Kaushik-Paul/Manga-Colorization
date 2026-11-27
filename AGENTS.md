@@ -63,7 +63,7 @@ pages a day.
 
 ```
 browser ──upload──▶ Space (Gradio, CPU) ──raw archive──▶ GCS  colorization/raw/<job>/<name>
-                       │  background worker thread, 4 pages per GPU call
+                       │  background worker thread, 16 pages per GPU call
                        │  └─ calls the Space's own /gpu_handoff with HF_TOKEN
                        │     (so ZeroGPU bills the owner's PRO quota, not the anonymous one)
                        ├─ checkpoints ─▶ GCS  colorization/jobs/<job>/chunks/<n>.zip
@@ -126,9 +126,11 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
   - The worker keeps a 3 min reserve (`GPU_QUOTA_RESERVE_MINUTES`).
   - The quota is shared with every other Space the owner runs.
 - **Cost reference:**
-  - About 2.9 GPU-seconds per page without the library and about 4.6 s with it, plus about 3 s
-    of overhead per call.
-  - A 54-page archive costs roughly 2–2.5 GPU-minutes.
+  - Charged time per page (library on, measured as the Hub quota drop on 2026-11-27, same 16
+    pages): 5.5 s at 1 page per call, 3.2–3.6 s at 4, 3.1–3.6 s at 8, 2.9 s at 16. Each call
+    is charged ~1.5–2.7 s beyond the GPU function's own time, so the default is 16 pages per
+    call (`MAX_PAGES_PER_CALL`).
+  - A 54-page archive costs roughly 2.5–3 GPU-minutes.
 
 ## Development
 
@@ -207,6 +209,10 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   reference set; more colored reference pages would help most.
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
+- **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own
+  run time, so parallel calls use the same quota or more. GPU time is already 60–85 % of a
+  job's wall time, and the daily quota, not the clock, limits the page count. Two calls in
+  flight would also make it easy to pass the reserve and spend credits.
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
