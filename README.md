@@ -26,8 +26,11 @@ model choice and the quality and speed decisions.
 
 Jobs survive closed tabs, other devices and Space restarts. Each batch of 16 pages is
 checkpointed, so an interrupted job continues where it stopped. When the daily GPU quota runs
-out, the job pauses and continues by itself after the reset. Files are deleted from the bucket
-after 30 days.
+out, the job pauses and continues by itself after the reset. **Pause** stops a job after the
+current batch and **Resume** continues it. A paused (or quota-waiting) job offers **Download so
+far**: the same archive with the finished pages colored and the rest left as they were, so no
+page is missing. Finishing the job replaces it with the full archive. Files are deleted from the
+bucket after 30 days.
 
 ## How it works
 
