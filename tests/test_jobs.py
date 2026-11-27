@@ -116,6 +116,30 @@ def test_resume_skips_finished_calls(env):
     assert fresh.get(job.id).status == jobs.DONE
 
 
+def test_resume_after_call_size_change_colors_every_page(env):
+    """Checkpoints made with 4 pages per call stay valid when the worker now makes 16-page calls."""
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=9), NAME, JobOptions())
+    budget = Budget(storage, limit_seconds=4, per_call_overhead=0)  # one 3 s call; a second (2 s est.) no longer fits
+    small = Worker(
+        store, FakeGpu(), tmp / "work", chunk_size=4, budget=budget, call_base_seconds=2, call_page_seconds=0
+    )
+    small.run_job(job.id)
+    assert store.get(job.id).done_pages == 4
+    store.update(job.id, persist=True, status=jobs.QUEUED, wait_until=None)
+    gpu = FakeGpu()
+    Worker(store, gpu, tmp / "work", chunk_size=16).run_job(job.id)
+    assert [c["pages"] for c in gpu.calls] == [5]  # only the 5 unfinished pages
+    assert store.get(job.id).status == jobs.DONE
+
+    out = tmp / "out.zip"
+    storage.download_file(f"colorization/colored/{job.id}/{NAME}", out)
+    with zipfile.ZipFile(out) as zf:
+        for i in range(2, 11):
+            r, g, b = Image.open(io.BytesIO(zf.read(f"Chapter 1/{i}.jpg"))).convert("RGB").getpixel((60, 80))
+            assert b > r, f"page {i} was left uncolored"
+
+
 def _chunk_zip(worker, job):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
