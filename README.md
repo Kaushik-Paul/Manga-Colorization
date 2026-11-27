@@ -24,7 +24,7 @@ model choice and the quality and speed decisions.
 5. When the card says **Done**, use **Download** (same name as the upload) or **Preview**. Preview
    shows each page next to its original with a slider.
 
-Jobs survive closed tabs, other devices and Space restarts. Each batch of 4 pages is
+Jobs survive closed tabs, other devices and Space restarts. Each batch of 16 pages is
 checkpointed, so an interrupted job continues where it stopped. When the daily GPU quota runs
 out, the job pauses and continues by itself after the reset. Files are deleted from the bucket
 after 30 days.
@@ -33,7 +33,7 @@ after 30 days.
 
 ```
 browser ──upload──▶ Space (Gradio, CPU) ──raw archive──▶ GCS  colorization/raw/<job>/<name>
-                       │  background worker: 4 pages per GPU call
+                       │  background worker: 16 pages per GPU call
                        │  └─ calls the Space's own /gpu_handoff with HF_TOKEN
                        │     (so ZeroGPU bills the owner's PRO quota, not the anonymous one)
                        ├─ checkpoints ─▶ GCS  colorization/jobs/<job>/chunks/<n>.zip
@@ -69,7 +69,7 @@ objects 30 days after upload and soft delete turned off (soft-deleted bytes are 
 
 Optional variables (defaults in `main/config.py`): `GPU_QUOTA_RESERVE_MINUTES` (3),
 `DAILY_GPU_BUDGET_MINUTES` (36, fallback only),
-`MAX_PAGES_PER_CALL` (4), `MAX_UPLOAD_MB` (1024), `STORAGE_PREFIX` (`colorization`).
+`MAX_PAGES_PER_CALL` (16), `MAX_UPLOAD_MB` (1024), `STORAGE_PREFIX` (`colorization`).
 
 ## Project layout
 

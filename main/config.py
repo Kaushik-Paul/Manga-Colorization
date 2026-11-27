@@ -39,7 +39,10 @@ class Settings:
 
     # ZeroGPU call sizing. Effective (actual) GPU seconds are charged; the requested
     # duration only affects queue priority and the hard timeout of a call.
-    max_pages_per_call: int = _int("MAX_PAGES_PER_CALL", 4)
+    # Each call is charged ~1.5-2.7 s beyond the function's own time, plus per-call setup inside it.
+    # Measured 2026-11-27 (same 16 pages, quota drop on the Hub): charged 5.5 s/page at 1 page per
+    # call, 3.2-3.6 at 4, 3.1-3.6 at 8, 2.9 at 16 (~10 % less than 4). A restart loses at most one call.
+    max_pages_per_call: int = _int("MAX_PAGES_PER_CALL", 16)
     # Measured (2026-11-26, 10 steps): ~2.9 s/page without guided SR, ~4.4 s with it, plus ~0.35 s
     # per reference image to embed. Defaults keep ~1.5-2x headroom; a call that overruns is killed.
     gpu_base_seconds: float = _float("GPU_BASE_SECONDS", 10)
