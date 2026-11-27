@@ -6,7 +6,8 @@ closed browser tab or a used-up daily quota never loses work:
 
     raw/<id>/<name>            the upload (source of truth for pages)
     jobs/<id>/job.json         status, options, counters; written on state changes
-    jobs/<id>/chunks/<n>.zip   finished pages of GPU call n; on resume, finished calls are skipped
+    jobs/<id>/chunks/<i>.zip   finished pages of the GPU call that started at page index i; on
+                               resume, finished pages are skipped and only the rest is planned
 
 Pages that are already in color (e.g. the cover) are kept byte for byte and become the
 series references. Each call also gets the previous call's finished pages as a separate,
@@ -43,6 +44,7 @@ log = logging.getLogger(__name__)
 ARCHIVE_EXTS = {".zip", ".cbz"}
 COLOR_PAGE_THRESHOLD = 0.02  # share of clearly colored pixels (main/references.py)
 MAX_SERIES_REFERENCES = 8  # colored pages used as references (more costs embedding time)
+CHAIN_PAGES = 4  # with `chain` on: the last finished pages before a call (what the chain tests measured)
 DOWNLOAD_URL_TTL = timedelta(hours=12)
 
 QUEUED, PREPARING, RUNNING, WAITING_QUOTA, PACKAGING = "queued", "preparing", "running", "waiting_quota", "packaging"
@@ -532,14 +534,14 @@ class Worker:
         gray = [i for i in by_index if i not in set(color)]
         if not gray:
             raise ValueError("Every page is already in color; nothing to colorize.")
-        chunks = plan_chunks(gray, self.chunk_size)
+        # Plan over the pages not finished yet, so checkpoints stay valid if the call size changes.
+        finished = self._restore_checkpoints(job) & set(gray)
+        chunks = plan_chunks([i for i in gray if i not in finished], self.chunk_size)
         job = store.update(
             job_id, total_pages=len(pages), color_pages=len(color), to_color=len(gray), chunks_total=len(chunks)
         )
         references = [by_index[i].open().convert("RGB") for i in pick_references(color)]
-
-        done = self._restore_checkpoints(job, chunks)
-        finished_pages = sum(len(chunks[n]) for n in done)
+        finished_pages = len(finished)
         job = store.update(
             job_id,
             persist=True,
@@ -551,18 +553,16 @@ class Worker:
 
         failed = list(job.failed_pages)
         for n, chunk in enumerate(chunks):
-            if n in done:
-                continue
             self._check_cancel(job_id)
             if self.budget:
                 wait = self.budget.wait_needed(self.call_estimate(len(chunk)))
                 if wait:
                     self.budget.save()
                     raise QuotaExceeded("Daily GPU budget reached", wait, reserve=True)
-            chain = self._chain_for(job, chunks, n) if job.options.chain else []
+            chain = self._chain_for(job, gray, chunk[0]) if job.options.chain else []
             entries = [by_index[i] for i in chunk]
             outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain)
-            self._save_chunk(job, n, entries, outputs, taken)
+            self._save_chunk(job, chunk[0], entries, outputs, taken)
             failed += chunk_failed
             finished_pages += len(chunk)
             if self.budget and gpu_seconds:
@@ -606,35 +606,33 @@ class Worker:
         matches = sorted((self.workspace(job.id) / "pages").glob(f"{index:05d}.*"))
         return matches[0] if matches else None
 
-    def _restore_checkpoints(self, job: Job, chunks: list[list[int]]) -> set[int]:
-        """Finished GPU calls from storage (after a restart they are not on local disk)."""
+    def _restore_checkpoints(self, job: Job) -> set[int]:
+        """Unpack every checkpoint from storage (after a restart nothing is on local disk) and
+        return the page indices that are finished."""
         layout, storage = self.store.layout, self.store.storage
-        done = set()
+        pages_dir = self.workspace(job.id) / "pages"
         for key in storage.list(layout.chunks(job.id)):
-            try:
-                n = int(PurePosixPath(key).stem)
-            except ValueError:
-                continue
-            if n >= len(chunks):
-                continue
             data = storage.read_bytes(key)
             if data is None:
                 continue
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 for info in zf.infolist():
                     name = PurePosixPath(info.filename).name  # our own files, but never trust paths
-                    (self.workspace(job.id) / "pages" / name).write_bytes(zf.read(info))
-            done.add(n)
-        return done
+                    (pages_dir / name).write_bytes(zf.read(info))
+        finished = set()
+        for path in pages_dir.iterdir():
+            if path.stem.isdigit():
+                finished.add(int(path.stem))
+        return finished
 
-    def _chain_for(self, job: Job, chunks: list[list[int]], n: int) -> list[Image.Image]:
-        if n == 0:
-            return []
+    def _chain_for(self, job: Job, gray: list[int], first: int) -> list[Image.Image]:
+        """The last few finished pages before page index `first`."""
+        before = [i for i in gray if i < first]
         chain = []
-        for index in chunks[n - 1]:
-            matches = list((self.workspace(job.id) / "pages").glob(f"{index:05d}.*"))
-            if matches:
-                chain.append(Image.open(matches[0]).convert("RGB"))
+        for index in before[-CHAIN_PAGES:]:
+            path = self._page_file(job, index)
+            if path is not None:
+                chain.append(Image.open(path).convert("RGB"))
         return chain
 
     def _colorize_chunk(
@@ -664,7 +662,7 @@ class Worker:
         return [s.convert("RGB") for s in sources], 0.0, [e.name for e in entries]
 
     def _save_chunk(
-        self, job: Job, n: int, entries: list[PageEntry], outputs: list[Image.Image], taken: set[str]
+        self, job: Job, first: int, entries: list[PageEntry], outputs: list[Image.Image], taken: set[str]
     ) -> None:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
@@ -673,7 +671,7 @@ class Worker:
                 path = self.workspace(job.id) / "pages" / f"{entry.index:05d}{ext}"
                 path.write_bytes(data)
                 zf.writestr(path.name, data)
-        self.store.storage.write_bytes(self.store.layout.chunk(job.id, n), buf.getvalue(), "application/zip")
+        self.store.storage.write_bytes(self.store.layout.chunk(job.id, first), buf.getvalue(), "application/zip")
 
     def _package(self, job: Job, source: Path, by_index: dict[int, PageEntry]) -> int:
         """Same entries and order as the upload; grayscale pages replaced by colored ones. A page
