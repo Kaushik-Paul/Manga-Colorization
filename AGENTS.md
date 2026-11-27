@@ -6,7 +6,9 @@ everything in this one file. `README.md` is the user-facing doc (it is also the 
 ## What this is
 
 A manga colorizer. Upload a ZIP/CBZ of grayscale pages and get back the same archive in color:
-the same file name byte for byte (brackets, unicode), the same entry names, page order and extra
+the same file name byte for byte (brackets, unicode) plus ` (colored)` before the extension
+(`storage.colored_name`, applied only to the download name; object keys keep the upload's name),
+the same entry names, page order and extra
 files such as `ComicInfo.xml`. Pages already in color (usually the cover) stay unchanged and
 serve as color references, so characters keep their colors across pages. The target is 200+
 pages a day.

@@ -50,6 +50,21 @@ def check_file_name(name: str) -> str:
     return name
 
 
+COLORED_SUFFIX = " (colored)"
+
+
+def colored_name(file_name: str) -> str:
+    """Download name for a colored archive, so it doesn't collide with the original:
+    `[Group] Title v01.cbz` -> `[Group] Title v01 (colored).cbz`. Only the name the browser
+    saves changes; the object key keeps the original name."""
+    stem, dot, ext = file_name.rpartition(".")
+    if not dot or not stem:  # no extension, or a dotfile such as ".cbz"
+        return file_name + COLORED_SUFFIX
+    if stem.endswith(COLORED_SUFFIX):
+        return file_name
+    return f"{stem}{COLORED_SUFFIX}.{ext}"
+
+
 def content_disposition(file_name: str) -> str:
     """`attachment` header that keeps the exact name in every browser (RFC 6266 / 5987):
     an ASCII fallback plus the UTF-8 `filename*` form that modern browsers prefer."""
