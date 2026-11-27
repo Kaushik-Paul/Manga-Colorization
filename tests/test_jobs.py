@@ -8,7 +8,7 @@ from PIL import Image
 
 from main import jobs
 from main.jobs import Budget, GpuResult, JobOptions, JobStore, Worker, quota_retry_after
-from main.storage import LocalStorage
+from main.storage import LocalStorage, colored_name
 
 NAME = "[Urakan] Tomo Mama Ijiri - Playing With Yuuko Mama [English].cbz"
 
@@ -66,7 +66,7 @@ def run_all(store, gpu, tmp_path, **kw):
     return worker
 
 
-def test_full_job_keeps_name_entries_and_order(env):
+def test_full_job_keeps_name_entries_and_order(env, monkeypatch):
     storage, store, tmp = env
     job = store.create(make_archive(tmp / "upload.zip"), NAME, JobOptions(chain=True))
     assert storage.list(f"colorization/raw/{job.id}/") == [f"colorization/raw/{job.id}/{NAME}"]
@@ -91,6 +91,10 @@ def test_full_job_keeps_name_entries_and_order(env):
         assert bl > r  # got the model's color
     assert storage.list(f"colorization/jobs/{job.id}/chunks/") == []  # checkpoints cleaned up
     assert store.download_url(job.id).startswith("file://")
+    saved_as = []
+    monkeypatch.setattr(storage, "download_url", lambda key, name, ttl: saved_as.append((key, name)) or "url")
+    store.download_url(job.id)
+    assert saved_as == [(f"colorization/colored/{job.id}/{NAME}", colored_name(NAME))]
 
 
 def test_resume_skips_finished_calls(env):
