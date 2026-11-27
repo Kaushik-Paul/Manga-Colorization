@@ -69,7 +69,8 @@ WORKER = Worker(
     chunk_size=settings.max_pages_per_call,
     on_progress=CALL_TIMES.record,
     budget=QUOTA,
-    estimate_call_seconds=settings.gpu_base_seconds + settings.max_pages_per_call * 3.5,
+    call_base_seconds=settings.gpu_base_seconds,
+    call_page_seconds=3.5,
 )
 WORKER.start()
 SERVICES = ui.Services(STORAGE, STORE, WORKER, QUOTA, QUOTA_RESERVE_S, CALL_TIMES)
