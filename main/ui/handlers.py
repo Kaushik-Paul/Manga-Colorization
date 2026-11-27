@@ -183,8 +183,9 @@ class Handlers:
         return self._cached_url(job.id, lambda: self.s.store.download_url(job.id))
 
     def _signed(self, key: str, name: str) -> str | None:
-        """Signed download URL for any stored object (Library tab)."""
-        return self._cached_url(key, lambda: self.s.storage.download_url(key, name, DOWNLOAD_URL_TTL))
+        """Signed download URL for a colored archive on the Library tab."""
+        save_as = storage_mod.colored_name(name)
+        return self._cached_url(key, lambda: self.s.storage.download_url(key, save_as, DOWNLOAD_URL_TTL))
 
     def _library_items(self, force: bool = False) -> list[LibraryItem]:
         if force or self._library is None or time.time() - self._library[0] > LIBRARY_CACHE_SECONDS:
