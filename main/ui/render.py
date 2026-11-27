@@ -18,6 +18,7 @@ from main.jobs import (
     DONE,
     FAILED,
     PACKAGING,
+    PARTIAL_OK,
     PREPARING,
     QUEUED,
     RUNNING,
@@ -35,7 +36,7 @@ STATUS_LABELS = {
     PACKAGING: ("Packaging", "running"),
     DONE: ("Done", "done"),
     FAILED: ("Failed", "failed"),
-    CANCELLED: ("Cancelled", "cancelled"),
+    CANCELLED: ("Paused", "cancelled"),
 }
 
 
@@ -117,15 +118,20 @@ def job_card(view: JobView, now: float | None = None) -> str:
         detail += f' <span class="mc-warn">· {len(job.failed_pages)} pages kept uncolored</span>'
 
     actions = []
-    if job.status == DONE and view.download_url:
+    if view.download_url and (job.status == DONE or job.partial_pages):
+        so_far = "" if job.status == DONE else f" ({job.partial_pages}/{job.to_color} colored)"
         actions.append(
             f'<a class="mc-btn mc-btn-primary" href="{html.escape(view.download_url)}" '
-            f'rel="noopener" download>Download {html.escape(_ext(job.name))}</a>'
+            f'rel="noopener" download>Download {html.escape(_ext(job.name))}{so_far}</a>'
         )
+    if job.status in PARTIAL_OK and job.done_pages > (job.partial_pages or 0):
+        # Colored pages + the untouched rest, same entries and order; replaced when the job finishes.
+        partial_label = "Update download" if job.partial_pages else "Download so far"
+        actions.append(_button("partial", job.id, partial_label))
     if job.status in (DONE, RUNNING, PACKAGING) or (job.status == WAITING_QUOTA and job.done_pages):
         actions.append(_button("preview", job.id, "Preview"))
     if job.status in (QUEUED, PREPARING, RUNNING, WAITING_QUOTA):
-        actions.append(_button("cancel", job.id, "Cancel", confirm=f"Cancel colorizing “{job.name}”?"))
+        actions.append(_button("cancel", job.id, "Pause"))
     if job.status in (FAILED, CANCELLED):
         actions.append(_button("retry", job.id, "Resume", kind="primary"))
     if job.status in (DONE, FAILED, CANCELLED, QUEUED, WAITING_QUOTA):
@@ -271,6 +277,8 @@ def library_list(items: list[LibraryItem], urls: dict[str, str | None], now: flo
         meta = [human_bytes(item.size), f"made {relative_time(item.created, now)}", f"auto-deletes in {days_left} d"]
         if item.job_status is None:
             meta.append("job record gone")
+        elif item.job_status != DONE:
+            meta.append("partial: the job isn't finished")
         url = urls.get(item.key)
         download = (
             f'<a class="mc-btn mc-btn-primary" href="{html.escape(url)}" rel="noopener" download>'

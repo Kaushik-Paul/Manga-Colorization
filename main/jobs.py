@@ -48,9 +48,11 @@ CHAIN_PAGES = 4  # with `chain` on: the last finished pages before a call (what 
 DOWNLOAD_URL_TTL = timedelta(hours=12)
 
 QUEUED, PREPARING, RUNNING, WAITING_QUOTA, PACKAGING = "queued", "preparing", "running", "waiting_quota", "packaging"
-DONE, FAILED, CANCELLED = "done", "failed", "cancelled"
+DONE, FAILED, CANCELLED = "done", "failed", "cancelled"  # CANCELLED is shown as "Paused" (Resume continues)
 ACTIVE = {QUEUED, PREPARING, RUNNING, WAITING_QUOTA, PACKAGING}
 FINAL = {DONE, FAILED, CANCELLED}
+PARTIAL_OK = {CANCELLED, FAILED, WAITING_QUOTA}  # states where "download so far" can be built
+PAUSED_MESSAGE = "Paused. Resume continues from the finished pages"
 
 
 @dataclass
@@ -84,6 +86,8 @@ class Job:
     wait_until: float | None = None  # when status == waiting_quota
     error: str | None = None
     output_size: int | None = None
+    # Grayscale pages colored in the stored archive while the job isn't done ("download so far").
+    partial_pages: int | None = None
 
     @property
     def progress(self) -> float:
@@ -289,7 +293,7 @@ class JobStore:
             self._cancel.add(job_id)
             if job.status in {QUEUED, WAITING_QUOTA}:
                 self._cancel.discard(job_id)
-                self.update(job_id, persist=True, status=CANCELLED, message="Cancelled", finished=time.time())
+                self.update(job_id, persist=True, status=CANCELLED, message=PAUSED_MESSAGE, wait_until=None)
 
     def cancel_requested(self, job_id: str) -> bool:
         with self._lock:
@@ -342,8 +346,9 @@ class JobStore:
             self.storage.delete_prefix(prefix)
 
     def download_url(self, job_id: str) -> str | None:
+        """The finished archive, or the "so far" one while the job isn't done."""
         job = self.get(job_id)
-        if not job or job.status != DONE:
+        if not job or not (job.status == DONE or job.partial_pages):
             return None
         return self.storage.download_url(self.layout.colored(job.id, job.name), job.name, DOWNLOAD_URL_TTL)
 
@@ -446,6 +451,8 @@ class Worker:
         self.on_progress = on_progress
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._job_locks: dict[str, threading.Lock] = {}
+        self._job_locks_guard = threading.Lock()
 
     # ---- lifecycle ----
 
@@ -480,12 +487,21 @@ class Worker:
     def workspace(self, job_id: str) -> Path:
         return self.work_dir / job_id
 
+    def _lock_for(self, job_id: str) -> threading.Lock:
+        """One job's workspace is used by one thread at a time (the worker or a "download so far")."""
+        with self._job_locks_guard:
+            return self._job_locks.setdefault(job_id, threading.Lock())
+
     def run_job(self, job_id: str) -> None:
+        with self._lock_for(job_id):
+            self._run_job(job_id)
+
+    def _run_job(self, job_id: str) -> None:
         try:
             self._run(job_id)
         except Cancelled:
             self.store.clear_cancel(job_id)
-            self.store.update(job_id, persist=True, status=CANCELLED, message="Cancelled", finished=time.time())
+            self.store.update(job_id, persist=True, status=CANCELLED, message=PAUSED_MESSAGE)
         except QuotaExceeded as exc:
             until = time.time() + exc.retry_after
             local = time.strftime("%H:%M UTC", time.gmtime(until))
@@ -594,10 +610,35 @@ class Worker:
             persist=True,
             status=DONE,
             output_size=size,
+            partial_pages=None,
             finished=time.time(),
             message=f"Done: {len(gray)} pages colored{note}",
         )
         # source.zip and the colored pages stay on local disk for previews until `cleanup`.
+
+    def package_partial(self, job_id: str) -> Job:
+        """Archive of what is finished so far, for a paused, failed or quota-waiting job: same name,
+        entries and order as the upload, colored pages where finished and the original page
+        everywhere else. Stored where the final archive goes; finishing the job replaces it."""
+        with self._lock_for(job_id):
+            job = self.store.get(job_id)
+            if job is None:
+                raise ValueError("That archive no longer exists.")
+            if job.status == DONE:
+                return job
+            if job.status not in PARTIAL_OK:
+                raise ValueError("Pause the job first; the pages in progress are still being colored.")
+            ws = self.workspace(job_id)
+            (ws / "pages").mkdir(parents=True, exist_ok=True)
+            source = ws / "source.zip"
+            if not source.exists():
+                self.store.storage.download_file(self.store.layout.raw(job.id, job.name), source)
+            by_index = {p.index: p for p in read_pages(source)}
+            colored = len(self._restore_checkpoints(job) & by_index.keys())
+            if not colored:
+                raise ValueError("No pages are colored yet.")
+            size = self._package(job, source, by_index)
+            return self.store.update(job_id, persist=True, partial_pages=colored, output_size=size)
 
     # ---- helpers ----
 

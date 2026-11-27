@@ -32,6 +32,22 @@ def test_actions_per_status():
     assert "retry:" in failed and "Details" in failed
 
 
+def test_pause_and_download_so_far_actions():
+    running = job_card(JobView(_job(status=jobs.RUNNING, to_color=9, done_pages=4)))
+    assert ">Pause<" in running and "partial:" not in running
+    paused = job_card(JobView(_job(status=jobs.CANCELLED, to_color=9, done_pages=4, message="Paused")))
+    assert 'mc-chip-cancelled">Paused<' in paused and "retry:" in paused and ">Download so far<" in paused
+    assert "Download CBZ" not in paused
+    built = _job(status=jobs.CANCELLED, to_color=9, done_pages=4, partial_pages=4)
+    ready = job_card(JobView(built, download_url="https://x/y"))
+    assert "Download CBZ (4/9 colored)" in ready and "partial:" not in ready
+    later = _job(status=jobs.WAITING_QUOTA, to_color=9, done_pages=8, partial_pages=4)
+    stale = job_card(JobView(later, download_url="https://x/y"))
+    assert "Download CBZ (4/9 colored)" in stale and ">Update download<" in stale
+    nothing = job_card(JobView(_job(status=jobs.WAITING_QUOTA, to_color=9, done_pages=0)))
+    assert "partial:" not in nothing
+
+
 def test_empty_list_and_status_bar():
     assert "No archives yet" in job_list([])
     quota = QuotaSnapshot(limit_s=2400, left_s=1110, resets_at=1_000_000 + 5400, fetched_at=1_000_000 - 30)

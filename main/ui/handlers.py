@@ -30,6 +30,8 @@ from main.config import settings
 from main.jobs import (
     DONE,
     DOWNLOAD_URL_TTL,
+    PACKAGING,
+    PREPARING,
     RUNNING,
     WAITING_QUOTA,
     Job,
@@ -210,7 +212,8 @@ class Handlers:
     def _render(self, selected: str | None) -> tuple[str, str]:
         jobs = self.s.store.list()
         views = [
-            JobView(j, eta_seconds=self._eta(j), download_url=self._download_url(j) if j.status == DONE else None,
+            JobView(j, eta_seconds=self._eta(j),
+                    download_url=self._download_url(j) if j.status == DONE or j.partial_pages else None,
                     selected=j.id == selected)
             for j in jobs
         ]  # fmt: skip
@@ -361,9 +364,22 @@ class Handlers:
         if job is None:
             gr.Warning("That archive no longer exists.")
             return selected, *_unchanged()
-        if action == "cancel":
+        if action == "cancel":  # shown as "Pause"; Resume continues from the finished pages
             self.s.store.cancel(job_id)
-            gr.Info("Cancelling after the current batch of pages.")
+            running = job.status in (PREPARING, RUNNING, PACKAGING)
+            gr.Info("Pausing after the current batch of pages." if running else "Paused.")
+        elif action == "partial":
+            gr.Info("Building the archive with the pages colored so far…")
+            try:
+                job = self.s.worker.package_partial(job_id)
+            except ValueError as exc:
+                raise gr.Error(str(exc)) from exc
+            self._library = None
+            if job.status != DONE:
+                gr.Info(
+                    f"Ready: {job.partial_pages} of {job.to_color} pages colored, the rest kept as they were. "
+                    "Use Download on the card."
+                )
         elif action == "retry":
             self.s.store.retry(job_id)
             gr.Info("Resuming. Finished pages are kept.")

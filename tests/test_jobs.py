@@ -252,6 +252,63 @@ def test_cancel_and_retry(env):
     assert storage.list(f"colorization/raw/{job.id}/") == []
 
 
+class PausingGpu(FakeGpu):
+    """Presses Pause while its first call is running."""
+
+    def __init__(self, store, job_id):
+        super().__init__()
+        self.store, self.job_id = store, job_id
+
+    def colorize(self, pages, references, chain, options):
+        if not self.calls:
+            self.store.cancel(self.job_id)
+        return super().colorize(pages, references, chain, options)
+
+
+def test_pause_download_so_far_then_resume(env):
+    storage, store, tmp = env
+    upload = make_archive(tmp / "upload.zip")  # cover + 9 grayscale pages + ComicInfo.xml
+    job = store.create(upload, NAME, JobOptions())
+    worker = Worker(store, PausingGpu(store, job.id), tmp / "work", chunk_size=4)
+    worker.run_job(job.id)
+    paused = store.get(job.id)
+    assert paused.status == jobs.CANCELLED and paused.done_pages == 4  # the call in flight was kept
+    assert store.download_url(job.id) is None  # nothing built yet
+
+    partial = worker.package_partial(job.id)
+    assert partial.partial_pages == 4 and partial.status == jobs.CANCELLED
+    assert store.download_url(job.id)
+    out = tmp / "partial.zip"
+    storage.download_file(f"colorization/colored/{job.id}/{NAME}", out)
+    with zipfile.ZipFile(upload) as a, zipfile.ZipFile(out) as b:
+        assert [i.filename for i in a.infolist()] == [i.filename for i in b.infolist()]  # nothing missing
+        for i in range(2, 6):  # finished: colored
+            r, g, bl = Image.open(io.BytesIO(b.read(f"Chapter 1/{i}.jpg"))).convert("RGB").getpixel((60, 80))
+            assert bl > r
+        for i in range(6, 11):  # not finished: the original page, byte for byte
+            assert b.read(f"Chapter 1/{i}.jpg") == a.read(f"Chapter 1/{i}.jpg")
+        assert b.read("ComicInfo.xml") == b"<ComicInfo/>"
+
+    store.retry(job.id)
+    gpu = FakeGpu()
+    Worker(store, gpu, tmp / "work", chunk_size=4).run_job(job.id)
+    finished = store.get(job.id)
+    assert [c["pages"] for c in gpu.calls] == [4, 1]  # only the 5 unfinished pages
+    assert finished.status == jobs.DONE and finished.partial_pages is None
+
+
+def test_download_so_far_needs_a_paused_job_with_pages(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip"), NAME, JobOptions())
+    worker = Worker(store, FakeGpu(), tmp / "work", chunk_size=4)
+    with pytest.raises(ValueError, match="Pause"):
+        worker.package_partial(job.id)  # queued
+    store.cancel(job.id)
+    assert store.get(job.id).status == jobs.CANCELLED
+    with pytest.raises(ValueError, match="No pages"):
+        worker.package_partial(job.id)
+
+
 @pytest.mark.parametrize(
     "message,expected",
     [
