@@ -46,7 +46,7 @@ log = logging.getLogger("app")
 STORAGE_FREE_TIER_BYTES = 5 * 1024**3  # GCS always-free: 5 GB-month (GCP's GB = 2^30 bytes)
 SIGNED_OUT = "signed-out"  # BrowserState ignores empty values, so logging out stores this instead
 PRESET_LABELS = {"Off": "off", "Subtle": "subtle", "Medium": "medium"}
-DEFAULT_CALL_SECONDS = 25.0  # wall time per GPU call before we have measurements
+DEFAULT_PAGE_SECONDS = 4.5  # wall time per page of a GPU call (GPU + CPU merge + upload), before measurements
 LIBRARY_CACHE_SECONDS = 60  # one bucket listing per minute at most (GCS class A ops are metered)
 
 
@@ -203,7 +203,7 @@ class Handlers:
             return None
         times = self.s.call_times.get(job.id)
         intervals = [b - a for a, b in zip(times, times[1:], strict=False)]
-        per_call = statistics.median(intervals) if intervals else DEFAULT_CALL_SECONDS
+        per_call = statistics.median(intervals) if intervals else DEFAULT_PAGE_SECONDS * settings.max_pages_per_call
         remaining_calls = math.ceil((job.to_color - job.done_pages) / settings.max_pages_per_call)
         return remaining_calls * per_call
 
