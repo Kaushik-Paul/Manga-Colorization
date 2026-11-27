@@ -154,11 +154,22 @@ def test_budget_guard(env):
     storage, store, tmp = env
     budget = Budget(storage, limit_seconds=10, per_call_overhead=0)
     job = store.create(make_archive(tmp / "upload.zip", n_gray=16), NAME, JobOptions())
-    worker = Worker(store, FakeGpu(), tmp / "work", budget=budget, estimate_call_seconds=3)
+    worker = Worker(store, FakeGpu(), tmp / "work", budget=budget, call_base_seconds=3, call_page_seconds=0)
     worker.run_job(job.id)
     waiting = store.get(job.id)
     assert waiting.status == jobs.WAITING_QUOTA and waiting.done_pages == 12  # 3 calls fit (9 s), the 4th not
+    assert "reserve" in waiting.message
     assert Budget(storage, 10).used() == pytest.approx(9)  # persisted
+
+
+def test_budget_guard_sizes_the_last_short_call(env):
+    """A full call wouldn't fit, but the last call has 1 page and does: finish instead of waiting a day."""
+    storage, store, tmp = env
+    budget = Budget(storage, limit_seconds=9, per_call_overhead=0)  # a 4-page estimate (5 s) would not fit after 6 s
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=9), NAME, JobOptions())  # calls of 4, 4, 1
+    worker = Worker(store, FakeGpu(), tmp / "work", budget=budget, call_base_seconds=1, call_page_seconds=1)
+    worker.run_job(job.id)
+    assert store.get(job.id).status == jobs.DONE
 
 
 def test_budget_wait_math(tmp_path):

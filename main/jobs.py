@@ -101,9 +101,12 @@ class Job:
 
 
 class QuotaExceeded(RuntimeError):
-    def __init__(self, message: str, retry_after: float) -> None:
+    """`reserve`: our own guard stopped before the quota ran out (vs. ZeroGPU refusing a call)."""
+
+    def __init__(self, message: str, retry_after: float, reserve: bool = False) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+        self.reserve = reserve
 
 
 @dataclass
@@ -427,10 +430,13 @@ class Worker:
         chunk_size: int = 4,
         on_progress: Callable[[Job], None] | None = None,
         budget: Budget | None = None,
-        estimate_call_seconds: float = 20.0,
+        call_base_seconds: float = 8.0,
+        call_page_seconds: float = 3.0,
     ) -> None:
         self.budget = budget
-        self.estimate_call_seconds = estimate_call_seconds
+        # Quota check before each call: base + pages * per-page, sized to that call (the last one is often short).
+        self.call_base_seconds = call_base_seconds
+        self.call_page_seconds = call_page_seconds
         self.store = store
         self.gpu = gpu
         self.work_dir = Path(work_dir)
@@ -465,6 +471,10 @@ class Worker:
 
     # ---- one job ----
 
+    def call_estimate(self, pages: int) -> float:
+        """Charged GPU seconds to expect from one call of `pages` pages (deliberately on the high side)."""
+        return self.call_base_seconds + pages * self.call_page_seconds
+
     def workspace(self, job_id: str) -> Path:
         return self.work_dir / job_id
 
@@ -477,12 +487,13 @@ class Worker:
         except QuotaExceeded as exc:
             until = time.time() + exc.retry_after
             local = time.strftime("%H:%M UTC", time.gmtime(until))
+            reason = "Kept today's last GPU minutes in reserve" if exc.reserve else "Daily GPU quota used up"
             self.store.update(
                 job_id,
                 persist=True,
                 status=WAITING_QUOTA,
                 wait_until=until,
-                message=f"Daily GPU quota used up; continues automatically at {local}",
+                message=f"{reason}; continues automatically at {local}",
             )
         except (ArchiveError, ValueError) as exc:
             self.store.update(
@@ -544,10 +555,10 @@ class Worker:
                 continue
             self._check_cancel(job_id)
             if self.budget:
-                wait = self.budget.wait_needed(self.estimate_call_seconds)
+                wait = self.budget.wait_needed(self.call_estimate(len(chunk)))
                 if wait:
                     self.budget.save()
-                    raise QuotaExceeded("Daily GPU budget reached", wait)
+                    raise QuotaExceeded("Daily GPU budget reached", wait, reserve=True)
             chain = self._chain_for(job, chunks, n) if job.options.chain else []
             entries = [by_index[i] for i in chunk]
             outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain)
