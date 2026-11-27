@@ -182,6 +182,9 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 - Don't render live content straight into a visible `gr.HTML`: Gradio replaces its innerHTML,
   which restarts animations and looks like a page reload.
 - Buttons inside the HTML use `data-job-action="<action>:<id>"`, handled by `Handlers.job_action` (`main/ui/handlers.py`).
+- Job status `cancelled` is shown as **Paused**: Pause keeps every checkpoint, Resume continues.
+  Deleting is the only way to drop a job. "Download so far" (`Worker.package_partial`) writes to
+  the final archive's key and sets `Job.partial_pages`; finishing the job overwrites it.
 - The library listing is cached for 60 s to save GCS class A ops; storage usage is cached for
   10 min.
 
