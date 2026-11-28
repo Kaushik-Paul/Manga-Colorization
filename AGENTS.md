@@ -98,6 +98,7 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 | `main/gpu.py` | Model loading, caches, the `@spaces.GPU` function, the handoff endpoint |
 | `main/gpu_client.py` | How the worker reaches the GPU (self-call with `HF_TOKEN`) |
 | `main/quota.py` | `HubQuota`: the real ZeroGPU quota from Hub billing, plus the reserve guard |
+| `main/quota_anchor.py` | `QuotaAnchor`: tiny GPU call (`/gpu_anchor`) that keeps the daily reset at 00:30 IST |
 | `main/storage.py` | `GCSStorage` / `LocalStorage` behind one protocol, the key `Layout`, signed URLs |
 | `main/auth.py` | Password, signed browser sessions, internal API key, login rate limit |
 | `main/archive.py` | Safe ZIP/CBZ reading (zip-bomb and path checks), natural page order |
@@ -169,7 +170,15 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 - **GPU quota:** the real number comes from
   `GET https://huggingface.co/api/settings/billing/usage/live` (SSE, Bearer `HF_TOKEN`), which
   returns `zeroGpu: {base: 2400, current: <seconds LEFT>, resetsAt}`.
-  - The quota resets daily at `resetsAt`; it is not a rolling window.
+  - The quota resets daily at `resetsAt`; it is not a rolling window. Observed: after a reset
+    the Hub sends the full quota with `resetsAt: null`, and the first GPU use starts the next
+    24 h clock, so the reset time follows the first use of each day.
+  - `main/quota_anchor.py` keeps the reset at `QUOTA_ANCHOR_TIME` (00:30 IST): when the quota is
+    completely unused in the hour after that time, it calls `/gpu_anchor` (a `@spaces.GPU`
+    one-op function through the owner's token, a few seconds of quota). It wakes at `resetsAt`
+    and polls every 5 s until the refill shows, so the daily drift is seconds; a reset more than
+    `QUOTA_ANCHOR_TOLERANCE_MINUTES` (60) late is left unused until the next anchor time, which
+    moves it back. It never pings a used quota, so it can't reach the reserve or credits.
   - The endpoint is undocumented, so `main/quota.py` falls back to the rolling `jobs.Budget`.
   - The worker keeps a 3 min reserve (`GPU_QUOTA_RESERVE_MINUTES`).
   - The quota is shared with every other Space the owner runs, so the app's own usage estimate
@@ -197,7 +206,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 ```
 
 - **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
-  `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
+  `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_quota_anchor.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
   `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles, color hints), `test_postprocess.py` (palette guard),
   `test_skin_hints.py` (box decoding, gating, hint image; no models). Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
