@@ -126,6 +126,12 @@ uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # spends GP
 - Cobra code and weights: Apache-2.0. Vendored copies are in `main/vendor/` and
   `main/colorizer/cobra_utils.py`.
 - Base model PixArt-α (PixArt-alpha/PixArt-XL-2-1024-MS): CreativeML OpenRAIL++-M, which has use restrictions.
+- Character mask for the palette guard: anime-seg (skytnt/anime-seg), Apache-2.0.
+- Skin hints (`main/colorizer/skin_hints.py`), both downloaded at run time, not redistributed:
+  - booru_yolo `yolov8s_aa11` (deepghs/booru_yolo): no license file yet; used with the
+    author's permission, on the condition that this project stays MIT.
+  - AnimeSeg v3 (suzukimain/AnimeSeg, ONNX export VioletXF/manga-character-parts-coreml):
+    no license stated; the author has been told it is used here.
 - Color library images: generated with FLUX.2 [klein] 4B (Apache-2.0), see
   `main/colorizer/assets/library/library.json`.
 - You are responsible for the manga you process.
