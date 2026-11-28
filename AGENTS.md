@@ -393,6 +393,29 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     turned gray. Not used.
   - Pooling covers across volumes of a series adds little when the covers show the same outfit
     (Tenchou 1 and 2); not built.
+  - 2026-11-28, Netorase Apart 50e2b5 (a dark-skinned man who isn't on the cover; p7, 10, 11, 13,
+    17, 30): the current pipeline already turned him brown on p7, p11, p17 (gray or blue in the old
+    outputs). p10 (teal), p13 (gray), p30 (blue) stay wrong: AnimeSeg labels his body clothes,
+    accessory or background, and booru_yolo has no male-body classes, so no hint reaches him.
+    Brightening the page before AnimeSeg (×0.5 darkness, gamma 0.5) fixed p13's labels but lost skin
+    elsewhere. A dark-skin skin reference (our brown Michitarita p34 output as `skin_06`) changed
+    almost nothing. Neither is used.
+- **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
+  hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
+  (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
+  blue on p23) and Tomo Mama 576b0e p44 (the mom's black hair dark red). The rest were false hits
+  (mouths, sweaters, bald heads). The streaks sit on the drawn white highlights of black hair.
+  Tested on 10 of these pages:
+  - Current pipeline (tiles, skin references, hints): about the same as the old outputs.
+  - Head crops of the cover (booru_yolo `head` boxes, ×2.2) as extra series references: no change.
+  - Hair hints from the cover by matching gray brightness: not workable; the night-lit Gitei cover
+    has both characters' hair at about the same luma (88 vs 96), while the pages draw hers near
+    black and his near white. Only very dark hair matched. Not run on the GPU.
+  - One chroma per hair region (CPU, 2-means on the output's chroma, majority wins): removed the
+    blond streaks on p9, p23, p65, p69 (black hair with gray highlights, silver-looking on p69),
+    no change on p48, and where the wrong color is the majority it spreads it (Tomo Mama p44 stays
+    red; p7's red-haired woman got duller). Not shipped; a version limited to dark-drawn hair
+    could be worth a try.
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own
@@ -408,11 +431,12 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   "Quota anchor: pinged …" (it logs the ping's quota cost) and that the billing endpoint's
   `resetsAt` is about 2026-12-01 00:30 IST. If not, the "first use starts the 24 h clock"
   assumption is wrong; fix the anchor or turn it off (`QUOTA_ANCHOR_TIME=off`) and record why.
-- Hair drift: dark hair with blond streaks taken from another character on the cover (Gitei).
-  Reference tiles didn't fix it.
+- Hair drift: dark hair with blond streaks taken from another character on the cover (Gitei),
+  black hair turned red (Tomo Mama p44). Tiles, head crops and the current pipeline don't fix it;
+  see Quality decisions.
 - Skin: skin hints fixed white bare skin and the olive K-Ten faces; dark-skinned characters keep
-  the flat chroma. Dark screentone skin read as clothing (blue/gray, no bare box) is still a model
-  limit (see Quality decisions).
+  the flat chroma. Dark-skinned men that AnimeSeg labels as clothes (Netorase Apart p10, p13, p30)
+  still come out teal, gray or blue (see Quality decisions).
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
   `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
   PR.
