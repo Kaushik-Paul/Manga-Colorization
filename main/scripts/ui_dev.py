@@ -36,7 +36,7 @@ def _tint(page: Image.Image) -> Image.Image:
 
 
 class FakeGpu:
-    def colorize(self, pages, references, chain, options):
+    def colorize(self, pages, references, chain, options, skin=()):
         time.sleep(0.8 * len(pages))
         return GpuResult(images=[_tint(p) for p in pages], gpu_seconds=0.6 * len(pages))
 

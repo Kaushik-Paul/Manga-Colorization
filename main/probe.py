@@ -44,11 +44,12 @@ def _segmenter():
     return CharacterSegmenter()
 
 
-def _name_retrieved(info: dict, refs, library_sets) -> dict:
+def _name_retrieved(info: dict, refs, library_sets, skin=()) -> dict:
     """Replace retrieved patch indices with readable source names (5 patches per image)."""
     library = [img for name in library_sets for img in LIBRARY[name]]
     sources = {
         "retrieved_per_quadrant": [name for name, _ in refs],
+        "skin_retrieved_per_quadrant": [name for name, _ in skin],
         "library_retrieved_per_quadrant": [img.info.get("library_name", "?") for img in library],
         "background_retrieved_per_quadrant": [img.info.get("library_name", "?") for img in library],
     }
@@ -84,16 +85,20 @@ def colorize_pages(
     super_resolution=DEFAULT_SUPER_RESOLUTION,
     chain_files=None,
     chain_top_k=1,
+    skin_files=None,
+    skin_top_k=1,
     api_key="",
 ):
     """API: /colorize_pages. Returns (output files, JSON report string).
     `chain_files`: recently colorized pages, used as a separate low-weight reference pool.
+    `skin_files`: colored pages with natural bare skin, their own pool (`skin_top_k` per quadrant).
     `api_key`: `main.auth.internal_key()` (the Space is public; this endpoint spends GPU quota)."""
     if not auth.verify_internal(api_key):
         raise gr.Error("Unauthorized.")
     pages = _open(page_files)
     refs = _open(reference_files)
     chain = _open(chain_files)
+    skin = _open(skin_files)
     if not pages:
         raise gr.Error("Upload at least one page.")
     if len(pages) > settings.max_pages_per_call:
@@ -123,10 +128,11 @@ def colorize_pages(
         background_pass=bool(background_pass),
         super_resolution=bool(super_resolution),
         chain_top_k=int(chain_top_k),
+        skin_top_k=int(skin_top_k),
     )
     requested = time.time()
     results, gpu_info, cached = run_batch(
-        [p for _, p in pages], [r for _, r in refs], params, library_sets, [c for _, c in chain]
+        [p for _, p in pages], [r for _, r in refs], params, library_sets, [c for _, c in chain], [s for _, s in skin]
     )
     returned = time.time()
 
@@ -151,7 +157,7 @@ def colorize_pages(
             detail_path = out_dir / f"{stem}_detail.png"
             restore_original_detail(src, image, enhance).save(detail_path)
             files.append(str(detail_path))
-        page_reports.append({"page": name, "timings": timings, **_name_retrieved(info, refs, library_sets)})
+        page_reports.append({"page": name, "timings": timings, **_name_retrieved(info, refs, library_sets, skin)})
 
     report = {
         "backend": BACKEND.describe(),
@@ -166,8 +172,11 @@ def colorize_pages(
         "request_to_return_seconds": round(returned - requested, 3),
         "queue_and_acquire_seconds": round(gpu_info["gpu_entered_unix"] - requested, 3),
         **{k: v for k, v in gpu_info.items() if k != "gpu_entered_unix"},
-        "requested_duration_seconds": _gpu_duration(pages, refs, params, library_sets, dict.fromkeys(cached), chain),
+        "requested_duration_seconds": _gpu_duration(
+            pages, refs, params, library_sets, dict.fromkeys(cached), chain, None, skin
+        ),
         "chain_references": len(chain),
+        "skin_references": len(skin),
         "library_index_cached": cached,
         "page_reports": page_reports,
     }
@@ -191,6 +200,8 @@ def register(gpu_concurrency_id: str) -> None:
         super_resolution = gr.Checkbox(value=DEFAULT_SUPER_RESOLUTION)
         chain_files = gr.File(file_count="multiple")
         chain_top_k = gr.Number(value=1, precision=0)
+        skin_files = gr.File(file_count="multiple")
+        skin_top_k = gr.Number(value=1, precision=0)
         api_key = gr.Textbox()
         files = gr.File(file_count="multiple")
         report = gr.Textbox()
@@ -212,6 +223,8 @@ def register(gpu_concurrency_id: str) -> None:
             super_resolution,
             chain_files,
             chain_top_k,
+            skin_files,
+            skin_top_k,
             api_key,
         ],  # fmt: skip
         outputs=[files, report],

@@ -41,8 +41,8 @@ class FakeGpu:
         self.fail_times = fail_times
         self.quota_error = quota_error
 
-    def colorize(self, pages, references, chain, options):
-        self.calls.append({"pages": len(pages), "refs": len(references), "chain": len(chain)})
+    def colorize(self, pages, references, chain, options, skin=()):
+        self.calls.append({"pages": len(pages), "refs": len(references), "chain": len(chain), "skin": len(skin)})
         if self.quota_error:
             raise RuntimeError(self.quota_error)
         if self.fail_times:
@@ -263,10 +263,10 @@ class PausingGpu(FakeGpu):
         super().__init__()
         self.store, self.job_id = store, job_id
 
-    def colorize(self, pages, references, chain, options):
+    def colorize(self, pages, references, chain, options, skin=()):
         if not self.calls:
             self.store.cancel(self.job_id)
-        return super().colorize(pages, references, chain, options)
+        return super().colorize(pages, references, chain, options, skin)
 
 
 def test_pause_download_so_far_then_resume(env):
@@ -391,3 +391,26 @@ def test_encode_page_keeps_jpeg_and_webp_formats():
     data, ext = encode_page(img, PageEntry(1, "1.webp", webp.getvalue()))
     assert ext == ".webp" and Image.open(io.BytesIO(data)).format == "WEBP"
     assert output_name("a/1.JPG", ".jpg") == "a/1.JPG" and output_name("a/b.c/1.png", ".jpg") == "a/b.c/1.jpg"
+
+
+def test_skin_references_from_storage_reach_every_call(env):
+    """Pages under references/skin/ go to every GPU call; non-images and unreadable files are skipped."""
+    storage, store, tmp = env
+    prefix = store.layout.skin_references()
+    assert prefix == "colorization/references/skin/"
+    storage.write_bytes(prefix + "b.png", _png((230, 180, 160)))
+    storage.write_bytes(prefix + "a.jpg", _jpg(200))
+    storage.write_bytes(prefix + "broken.png", b"not an image")
+    storage.write_bytes(prefix + "notes.txt", b"hello")
+    store.create(make_archive(tmp / "upload.zip", n_gray=6), NAME, JobOptions())
+    gpu = FakeGpu()
+    run_all(store, gpu, tmp)
+    assert [c["skin"] for c in gpu.calls] == [2, 2]
+
+
+def test_no_skin_references_is_fine(env):
+    storage, store, tmp = env
+    store.create(make_archive(tmp / "upload.zip"), NAME, JobOptions())
+    gpu = FakeGpu()
+    run_all(store, gpu, tmp)
+    assert gpu.calls and all(c["skin"] == 0 for c in gpu.calls)
