@@ -331,8 +331,12 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
         olive. It finds no character on the dark Michitarita p34.
       - Neither changed the dark screentone skin (p34) or the olive K-Ten faces (faces are never
         hinted).
-      - Shipped as variant A (2026-11-28, `colorizer/skin_hints.py`). Lab CPU cost: booru_yolo
-        ~1.5 s per view, AnimeSeg ~11 s per page on 2 vCPU (only pages with a bare box).
+      - Shipped as variant A (2026-11-28, `colorizer/skin_hints.py`, PR #54). Checked on the
+        live Space with the probe (`skin_hints=True`) on all 15 pages: same results as the test
+        (p27 torso, p20 legs, p5 fixed; bra and Shinkansen pages unhinted; c840bd p31 also got a
+        small hint, butt stays peach). CPU on the Space: ~1–1.5 s per page including the
+        colored pages' chroma (the 2-vCPU lab took ~11 s per page), so no overlap with GPU calls
+        was needed.
     - NudeNet (`deepghs/nudenet_onnx`, Apache-2.0, photo-trained) missed Tenchou p27, the butt
       and the dress. Not good enough.
     - Also looked at: See-through (shitagaki-lab; anime body-part parser, clothing classes but no
