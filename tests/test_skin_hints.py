@@ -44,16 +44,72 @@ def test_gate_mask_keeps_skin_in_bare_boxes_only():
     assert m[:, :100].all() and not m[:, 100:].any()
 
 
-def test_hint_image_keeps_luminance_and_sets_skin_chroma():
+def _ycc(hint, xy):
+    return hint.convert("RGB").convert("YCbCr").getpixel(xy)
+
+
+def test_hint_image_keeps_luminance_and_takes_chroma_from_the_ramp():
     page = Image.new("L", (400, 200), 180)
+    page.paste(100, (200, 0, 400, 200))
     mask = np.zeros((200, 400), bool)
-    mask[50:150, 50:150] = True
-    hint = sh.hint_image(page, mask, (-16.0, 12.0))
+    mask[50:150, 50:350] = True
+    hint = sh.hint_image(page, mask, sh.POOL_COLOR)
     assert hint.mode == "RGBA" and hint.size == (400, 200)
     alpha = np.asarray(hint.getchannel("A"))
     assert alpha[100, 100] == 255 and alpha[10, 10] == 0
-    y, cb, cr = hint.convert("RGB").convert("YCbCr").getpixel((100, 100))
-    assert abs(y - 180) <= 2 and abs(cb - 112) <= 2 and abs(cr - 140) <= 2
+    for x, luma in ((60, 180), (340, 100)):
+        y, cb, cr = _ycc(hint, (x, 100))
+        ecb, ecr = sh.POOL_RAMP[sh.ramp_band(np.array(luma))]
+        assert abs(y - luma) <= 2 and abs(cb - 128 - ecb) <= 2 and abs(cr - 128 - ecr) <= 2
+    flat = np.zeros((200, 400), bool)
+    flat[:, :200] = True
+    y, cb, cr = _ycc(sh.hint_image(page, mask, sh.SkinColor((-5.0, 9.0)), flat=flat), (60, 100))
+    assert abs(y - 180) <= 2 and abs(cb - 123) <= 2 and abs(cr - 137) <= 2
+
+
+def test_hint_image_caps_luminance_inside_rgb():
+    # White skin with a warm chroma clips to near white in RGB; the cap keeps the chroma instead.
+    hint = sh.hint_image(Image.new("L", (100, 100), 255), np.ones((100, 100), bool), sh.POOL_COLOR)
+    r, g, b, _ = hint.getpixel((50, 50))
+    assert r < 255 and b < g < r
+
+
+def test_ramp_band_covers_every_luminance():
+    assert sh.ramp_band(np.array([0, 40, 54, 55, 220, 255])).tolist() == [0, 0, 0, 1, 12, 12]
+    assert len(sh.POOL_RAMP) == len(sh.RAMP_EDGES) - 1
+
+
+def test_reference_ramp_needs_enough_pixels_per_band():
+    img = Image.new("RGB", (100, 100), (250, 200, 180))  # bright: one band only
+    skin = np.ones((100, 100), bool)
+    ramp = sh.reference_ramp([(img, skin)])
+    y, cb, cr = img.convert("YCbCr").getpixel((0, 0))
+    band = int(np.digitize(y, sh.RAMP_EDGES) - 1)
+    assert abs(ramp[band, 0] - (cb - 128)) <= 1 and abs(ramp[band, 1] - (cr - 128)) <= 1
+    others = [b for b in range(len(ramp)) if b != band]
+    assert np.array_equal(ramp[others], sh.POOL_RAMP[others])
+    assert np.array_equal(sh.reference_ramp([(img, np.zeros((100, 100), bool))]), sh.POOL_RAMP)
+    assert np.array_equal(sh.reference_ramp([]), sh.POOL_RAMP)
+
+
+def test_lit_face_drops_the_darkest_face_pixels():
+    labels = np.zeros((200, 400), np.uint8)
+    labels[20:180, 20:380] = 2
+    luma = np.full((200, 400), 240, np.float32)
+    luma[:, :100] = 150  # shadow / blush hatching
+    face = sh.lit_face(labels, luma)
+    assert face[100, 200] and not face[100, 60] and not face[5, 5]
+
+
+def test_dark_skin_marks_whole_characters_by_their_median_tone():
+    labels = np.zeros((240, 480), np.uint8)
+    labels[40:200, 20:140] = sh.SEG_SKIN  # tanned character
+    labels[40:200, 300:460] = 2  # light-skinned character, shaded on one side
+    luma = np.full((240, 480), 250, np.float32)
+    luma[40:200, 20:140] = 150
+    luma[40:200, 300:350] = 150
+    dark = sh.dark_skin(labels, luma)
+    assert dark[100, 80] and not dark[100, 320] and not dark[100, 400] and not dark[5, 240]
 
 
 def test_reference_chroma_uses_skin_pixels():
@@ -91,24 +147,42 @@ def _hinter(boxes, skin_share=1.0):
     return h
 
 
-def test_hinter_needs_a_bare_box_and_never_raises():
+class _FaceSeg:
+    def labels(self, image):
+        lab = np.zeros(image.size[::-1], np.uint8)
+        lab[20:-20, 20:-20] = 2
+        return lab
+
+
+def test_hinter_body_needs_a_bare_box_and_never_raises():
     page = Image.new("RGB", (200, 300), (200, 200, 200))
-    assert _hinter([(0, 0, 200, 300, "bust", 0.9)]).hint(page, sh.POOL_CHROMA) is None
-    hint = _hinter([(0, 0, 200, 300, "boob", 0.9)]).hint(page, sh.POOL_CHROMA)
+    assert _hinter([(0, 0, 200, 300, "bust", 0.9)]).hint(page, sh.POOL_COLOR) is None
+    hint = _hinter([(0, 0, 200, 300, "boob", 0.9)]).hint(page, sh.POOL_COLOR)
     assert hint is not None and np.asarray(hint.getchannel("A")).mean() > 200
     broken = _hinter([])
     broken._detector = None
     broken._models = lambda: 1 / 0
-    assert broken.hint(page, sh.POOL_CHROMA) is None
-    assert broken.chroma([page]) == sh.POOL_CHROMA
+    assert broken.hint(page, sh.POOL_COLOR) is None
+    assert broken.skin_color([page]) is sh.POOL_COLOR
 
 
-def test_hinter_chroma_takes_the_reference_with_most_skin():
+def test_hinter_hints_faces_without_a_bare_box():
+    h = _hinter([])
+    h._segmenter = _FaceSeg()
+    hint = h.hint(Image.new("RGB", (200, 300), (230, 230, 230)), sh.POOL_COLOR)
+    assert hint is not None and np.asarray(hint.getchannel("A"))[150, 100] == 255
+    # The same face drawn dark (tanned): no face hint.
+    assert h.hint(Image.new("RGB", (200, 300), (120, 120, 120)), sh.POOL_COLOR) is None
+
+
+def test_hinter_skin_color_takes_the_reference_with_most_skin():
     little, lots = Image.new("RGB", (100, 100), (240, 190, 160)), Image.new("RGB", (100, 100), (250, 180, 170))
     h = _hinter([], skin_share=0.5)
-    cb, cr = h.chroma([little, lots])  # same share: the first one wins
-    assert abs(cb - (little.convert("YCbCr").getpixel((0, 0))[1] - 128)) <= 1
-    assert _hinter([], skin_share=0.01).chroma([little]) == sh.POOL_CHROMA  # too little skin
+    color = h.skin_color([little, lots])  # same share: the first one wins
+    assert abs(color.flat[0] - (little.convert("YCbCr").getpixel((0, 0))[1] - 128)) <= 1
+    assert not np.array_equal(color.ramp, sh.POOL_RAMP)  # 5000 skin pixels per page in one band
+    poor = _hinter([], skin_share=0.01).skin_color([little])  # too little skin
+    assert poor.flat == sh.POOL_CHROMA and np.array_equal(poor.ramp, sh.POOL_RAMP)
 
 
 def test_cpu_threads_is_positive():

@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from PIL import Image
@@ -45,6 +45,9 @@ from main.colorizer.postprocess import (
 )
 from main.references import color_fraction
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
+
+if TYPE_CHECKING:
+    from main.colorizer.skin_hints import SkinColor
 
 log = logging.getLogger(__name__)
 
@@ -148,9 +151,9 @@ class GpuClient(Protocol):
 class SkinHinter(Protocol):
     """`main.colorizer.skin_hints.SkinHinter`: CPU models, never raises."""
 
-    def chroma(self, references: list[Image.Image]) -> tuple[float, float]: ...
+    def skin_color(self, references: list[Image.Image]) -> SkinColor: ...
 
-    def hint(self, page: Image.Image, chroma: tuple[float, float]) -> Image.Image | None: ...
+    def hint(self, page: Image.Image, color: SkinColor) -> Image.Image | None: ...
 
 
 _WAIT_RE = re.compile(r"[Tt]ry again in (?:(\d+) days?, )?(\d+):(\d{2}):(\d{2})")
@@ -593,7 +596,7 @@ class Worker:
         skin = self._skin_references()
         palette = reference_palette(references) if self.character_mask and job.options.palette_guard else None
         hinter = self.skin_hinter if job.options.skin_hints else None
-        chroma = hinter.chroma(references) if hinter else None
+        skin_color = hinter.skin_color(references) if hinter else None
         finished_pages = len(finished)
         job = store.update(
             job_id,
@@ -615,7 +618,7 @@ class Worker:
             chain = self._chain_for(job, gray, chunk[0]) if job.options.chain else []
             entries = [by_index[i] for i in chunk]
             outputs, gpu_seconds, chunk_failed = self._colorize_chunk(
-                job, entries, references, chain, skin, palette, chroma
+                job, entries, references, chain, skin, palette, skin_color
             )
             self._save_chunk(job, chunk[0], entries, outputs, taken)
             failed += chunk_failed
@@ -739,15 +742,15 @@ class Worker:
         chain: list[Image.Image],
         skin: list[Image.Image] = (),
         palette: np.ndarray | None = None,
-        chroma: tuple[float, float] | None = None,
+        skin_color: SkinColor | None = None,
     ) -> tuple[list[Image.Image], float, list[str]]:
         """Returns final pages (source line art + model color), GPU seconds, failed entry names.
         Retries transient errors; after that, pages are kept uncolored rather than dropped.
-        `chroma`: the job's skin chroma; with it (and a skin hinter), pages get skin hints."""
+        `skin_color`: the job's skin hint colors; with it (and a skin hinter), pages get skin hints."""
         sources = [e.open() for e in entries]
         hints = None
-        if chroma is not None and self.skin_hinter is not None:
-            hints = [self.skin_hinter.hint(s.convert("RGB"), chroma) for s in sources]
+        if skin_color is not None and self.skin_hinter is not None:
+            hints = [self.skin_hinter.hint(s.convert("RGB"), skin_color) for s in sources]
             hints = hints if any(h is not None for h in hints) else None
         enhance = PRESETS[job.options.color_preset]
         last_error: Exception | None = None

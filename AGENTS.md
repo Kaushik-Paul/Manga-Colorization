@@ -111,10 +111,12 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 ### Pipeline per page
 
 0. Skin hints (CPU, `colorizer/skin_hints.py`, `JobOptions.skin_hints`, on): booru_yolo finds
-   bare and covered body parts on the grayscale page (full page plus two 60 % crops); on pages
-   with a bare box, AnimeSeg's skin mask inside bare boxes and outside covered ones becomes a
-   Cobra color hint with the page's luminance and the skin chroma of the series' colored pages
-   (pool value without skin there). No GPU; models load on first use; a failure means no hint.
+   bare and covered body parts on the grayscale page (full page plus two 60 % crops). AnimeSeg's
+   skin mask inside bare boxes and outside covered ones, plus the lit 60 % of each face, becomes
+   a Cobra color hint. It keeps the page's luminance; its chroma follows that luminance (a ramp
+   from the series' colored pages, the bucket references' ramp where they show too little skin).
+   Characters whose skin is drawn dark get the flat series chroma on the body and no face hint.
+   No GPU; models load on first use; a failure means no hint.
 1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
    references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
    below) and, if "Background variety" is on (off by default) or the archive has no colored
@@ -358,7 +360,28 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     good Tenchou p31 159°, 24), so a color rule can't fix it without changing good pages; pulling
     toward the cover's skin tone washed skin out. Not used.
   - Still open: white bare skin in close-ups (aab768 p27), olive tint on some K-Ten faces
-    (c840bd p20), very dark screentone skin (6bfe70 p34).
+    (c840bd p20), very dark screentone skin (6bfe70 p34). See the next bullet.
+- **Skin color, third round (2026-11-28, 17 pages from 7 archives, all on the GPU; no GPU change):**
+  - Michitarita p34's dark-skinned woman already came out brown with the shipped hints, which is
+    right for her; it was no longer the blue/gray bug.
+  - Face hints with the cover's flat skin chroma: no fix. Osanazuma c840bd's cover skin is pale
+    (Cb −8, Cr +9), so the p20 face stayed olive, and hints at the page's luminance on bright faces
+    clip in RGB to near white, so most faces got paler (Shinkansen p22: Cr +17 → +5). Hinting the
+    whole face also erased blush; leaving out its darkest 40 % keeps it.
+  - Chroma by luminance (a ramp of median Cb, Cr per 15-level luma band of colored skin; shaded
+    skin is warmer, e.g. bucket references Cr +35 at luma 145–160, +17 at 220) with the luma capped
+    inside RGB: the p20 face turned peach (Cr +13 → +32), Tenchou aab768 p35's yellow-green face and
+    Hitodzuma de8057 p33's olive body peach-pink, near-white faces warmer (aab768 p23, 4200ca p5),
+    blush kept. Series ramp (bands from the colored pages with ≥ 2000 skin pixels, the bucket ramp
+    elsewhere) and bucket-only ramp looked alike; the series ramp is shipped.
+  - Its one regression: p34's tanned woman turned salmon. Excluding dark luma bands didn't help
+    (her skin, luma 140–200, overlaps the olive p20 face, 168–244), and screentone texture doesn't
+    tell them apart (her tone is flat). The median luma of a character's whole skin does: 155 for
+    her, ≥ 177 on every other page. Below 165 her body keeps the flat chroma and her face no hint;
+    p34 came out brown again, as before.
+  - Side effects: the Shinkansen man's red face is a little paler (neutral); de8057 p33's breasts a
+    little pinker. AnimeSeg now runs on every page (faces), not only on pages with a bare box: about
+    1 s of Space CPU per page, no GPU.
 - **Known model limit:** dark screentone skin is often colored blue or gray, because Cobra reads
   it as clothing. The library, chaining and skin references don't fix it. A single colored
   cover is a thin reference set; more colored reference pages would help most.
@@ -386,8 +409,9 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   assumption is wrong; fix the anchor or turn it off (`QUOTA_ANCHOR_TIME=off`) and record why.
 - Hair drift: dark hair with blond streaks taken from another character on the cover (Gitei).
   Reference tiles didn't fix it.
-- Skin: olive tint on some K-Ten faces, very dark screentone skin (see Quality decisions).
-  Skin hints (shipped) fixed the white bare skin in close-ups.
+- Skin: skin hints fixed white bare skin and the olive K-Ten faces; dark-skinned characters keep
+  the flat chroma. Dark screentone skin read as clothing (blue/gray, no bare box) is still a model
+  limit (see Quality decisions).
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
   `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
   PR.

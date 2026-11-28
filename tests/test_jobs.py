@@ -451,16 +451,16 @@ def test_palette_guard_failure_keeps_the_page(env):
 
 
 class FakeHinter:
-    """Hints every other page; records the chroma it was given."""
+    """Hints every other page; records the references its skin color came from."""
 
     def __init__(self, fail=False):
-        self.chromas, self.pages, self.fail = [], 0, fail
+        self.colors, self.pages, self.fail = [], 0, fail
 
-    def chroma(self, references):
-        self.chromas.append(len(references))
-        return (-10.0, 15.0)
+    def skin_color(self, references):
+        self.colors.append(len(references))
+        return object()
 
-    def hint(self, page, chroma):
+    def hint(self, page, color):
         self.pages += 1
         if self.fail:
             return None  # the real hinter swallows its errors
@@ -473,7 +473,7 @@ def test_skin_hints_reach_the_gpu(env):
     gpu, hinter = FakeGpu(), FakeHinter()
     run_all(store, gpu, tmp, skin_hinter=hinter)
     assert store.get(job.id).status == "done"
-    assert hinter.chromas == [1] and hinter.pages == 4  # chroma once per job (from the cover), a hint per page
+    assert hinter.colors == [1] and hinter.pages == 4  # skin color once per job (from the cover), a hint per page
     hints = [h for call in gpu.calls for h in call["hints"]]
     assert [h is not None for h in hints] == [True, False, True, False]
 
