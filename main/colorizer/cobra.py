@@ -54,7 +54,7 @@ from diffusers import (  # noqa: E402
     PixArtTransformer2DModel,
 )
 
-from main.colorizer.base import ColorizeParams, PageResult  # noqa: E402
+from main.colorizer.base import ColorizeParams, PageResult, reference_tiles  # noqa: E402
 from main.colorizer.cobra_utils import (  # noqa: E402
     MultiHiddenResNetModel,
     get_pixart_config,
@@ -425,7 +425,10 @@ class CobraColorizer:
 
         `skin_references`: colored manga pages with natural bare skin, from any series. Their own
         pool (`params.skin_top_k` per quadrant) gives bare skin a color source when the series
-        references show little of it (a cover with clothed characters), without crowding them out."""
+        references show little of it (a cover with clothed characters), without crowding them out.
+
+        With `params.reference_tiles`, the series pool also holds `reference_tiles(references)`,
+        appended after the references (patch indices past `5 * len(references)` are tiles)."""
         chain_references = chain_references or []
         skin_references = skin_references or []
         if params.style not in self.styles:
@@ -437,6 +440,8 @@ class CobraColorizer:
             raise ValueError("background_pass needs the color library.")
         if params.background_pass and library_emb is None and not use_library:
             library_emb = self.index_library(library)
+        if params.reference_tiles and references:
+            references = list(references) + reference_tiles(references)
         models = self.styles[params.style]
         index_cache: dict[tuple[str, tuple[int, int]], tuple] = {}
         library_getters: dict[tuple[int, int], Callable[[int], Image.Image]] = {}
