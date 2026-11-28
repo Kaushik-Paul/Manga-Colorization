@@ -1,6 +1,6 @@
 from PIL import Image
 
-from main.colorizer.base import TILE_GRID, ColorizeParams, reference_tiles
+from main.colorizer.base import TILE_GRID, ColorizeParams, hint_inputs, reference_tiles
 
 
 def test_reference_tiles_cover_the_image_in_order():
@@ -20,3 +20,23 @@ def test_reference_tiles_cover_the_image_in_order():
 def test_reference_tiles_on_by_default():
     assert ColorizeParams().reference_tiles
     assert reference_tiles([]) == []
+
+
+def test_hint_inputs_without_hint_is_an_empty_mask_and_the_sketch():
+    sketch = Image.new("RGB", (64, 48), "white")
+    mask, color = hint_inputs(sketch, None)
+    assert mask.size == (8, 6) and mask.getextrema() == ((0, 0), (0, 0), (0, 0))
+    assert color is sketch
+
+
+def test_hint_inputs_paints_hinted_squares_and_marks_latent_cells():
+    sketch = Image.new("RGB", (64, 48), "white")
+    hint = Image.new("RGBA", (32, 24), (0, 0, 0, 0))  # half size: scaled to the sketch
+    hint.paste((230, 180, 150, 255), (0, 0, 8, 8))  # top-left 16x16 at full size
+    mask, color = hint_inputs(sketch, hint)
+    assert color.size == sketch.size and mask.size == (8, 6)
+    assert color.getpixel((5, 5)) == (230, 180, 150)
+    assert color.getpixel((40, 40)) == (255, 255, 255)
+    m = [mask.getpixel((x, y))[0] for y in range(6) for x in range(8)]
+    assert sum(v == 255 for v in m) == 4  # the 2x2 latent cells under the square
+    assert mask.getpixel((0, 0)) == (255, 255, 255) and mask.getpixel((2, 0)) == (0, 0, 0)

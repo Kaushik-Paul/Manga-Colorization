@@ -54,7 +54,7 @@ from diffusers import (  # noqa: E402
     PixArtTransformer2DModel,
 )
 
-from main.colorizer.base import ColorizeParams, PageResult, reference_tiles  # noqa: E402
+from main.colorizer.base import ColorizeParams, PageResult, hint_inputs, reference_tiles  # noqa: E402
 from main.colorizer.cobra_utils import (  # noqa: E402
     MultiHiddenResNetModel,
     get_pixart_config,
@@ -356,15 +356,14 @@ class CobraColorizer:
     # ---- diffusion + guided super-resolution (upstream: second half of colorize_image) ----
 
     @torch.no_grad()
-    def _generate(self, models: _StyleModels, sketch, cond_refs, resolution, params: ColorizeParams):
-        w, h = resolution
-        hint_mask = Image.new("RGB", (w // 8, h // 8), "black")
+    def _generate(self, models: _StyleModels, sketch, cond_refs, resolution, params: ColorizeParams, hint=None):
+        hint_mask, hint_color = hint_inputs(sketch, hint)
         generator = torch.Generator(device=DEVICE).manual_seed(params.seed)
         low = models.pipeline(
             cond_input=sketch,
             cond_refs=cond_refs,
             hint_mask=hint_mask,
-            hint_color=sketch,
+            hint_color=hint_color,
             num_inference_steps=params.steps,
             generator=generator,
         )[0][0]
@@ -412,6 +411,7 @@ class CobraColorizer:
         chain_references: list[Image.Image] | None = None,
         embedding_cache: dict | None = None,
         skin_references: list[Image.Image] | None = None,
+        hints: list[Image.Image | None] | None = None,
     ) -> list[PageResult]:
         """`library_emb`: output of `index_library(library)`; computed here if omitted.
         Callers should compute it once and reuse it across calls.
@@ -428,7 +428,9 @@ class CobraColorizer:
         references show little of it (a cover with clothed characters), without crowding them out.
 
         With `params.reference_tiles`, the series pool also holds `reference_tiles(references)`,
-        appended after the references (patch indices past `5 * len(references)` are tiles)."""
+        appended after the references (patch indices past `5 * len(references)` are tiles).
+
+        `hints`: per page, None or an RGBA color hint (`base.hint_inputs`)."""
         chain_references = chain_references or []
         skin_references = skin_references or []
         if params.style not in self.styles:
@@ -453,7 +455,8 @@ class CobraColorizer:
             library_emb = self.index_library(library)
             library_index_seconds = time.perf_counter() - t
 
-        for page in pages:
+        hints = list(hints) if hints else [None] * len(pages)
+        for page, hint in zip(pages, hints, strict=True):
             page = page.convert("RGB")
             timings: dict[str, float] = {}
             fix_random_seeds(params.seed)
@@ -496,7 +499,9 @@ class CobraColorizer:
             timings["retrieval"] = time.perf_counter() - t
 
             t = time.perf_counter()
-            low = self._generate(models, sketch, cond_refs, resolution, params)
+            low = self._generate(models, sketch, cond_refs, resolution, params, hint)
+            if hint is not None:
+                retrieval_info["hinted"] = True
             sync()
             timings["diffusion"] = time.perf_counter() - t
 

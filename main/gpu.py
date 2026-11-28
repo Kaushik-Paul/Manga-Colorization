@@ -66,7 +66,7 @@ def default_library_sets(has_references: bool) -> tuple[str, ...]:
 
 def _gpu_duration(
     pages, references, params, library_sets=(), library_embs=None, chain_references=(), ref_embs=None,
-    skin_references=(),
+    skin_references=(), hints=None,
 ):
     tiles = len(references) * TILE_GRID**2 if params.reference_tiles else 0
     estimate = (
@@ -93,6 +93,7 @@ def _colorize_on_gpu(
     chain_references: list[Image.Image] = (),
     ref_embs: dict | None = None,
     skin_references: list[Image.Image] = (),
+    hints: list[Image.Image | None] | None = None,
 ):
     """Only CUDA work happens here. Inputs/outputs are PIL images and plain dicts
     (picklable, CPU-side) so nothing CUDA crosses the ZeroGPU process boundary."""
@@ -120,6 +121,7 @@ def _colorize_on_gpu(
         chain_references=list(chain_references),
         embedding_cache=ref_cache,
         skin_references=list(skin_references),
+        hints=hints,
     )
     new_ref_embs = {k: v for k, v in ref_cache.items() if k not in (ref_embs or {})}
     gpu_info = {
@@ -139,6 +141,7 @@ def run_batch(
     library_sets: tuple[str, ...],
     chain_references: list[Image.Image] = (),
     skin_references: list[Image.Image] = (),
+    hints: list[Image.Image | None] | None = None,
 ):
     """Call the GPU function with this process's caches and keep what it computed.
     Must run inside a Gradio request (ZeroGPU bills that request's user).
@@ -148,7 +151,7 @@ def run_batch(
         ref_embs = dict(REFERENCE_EMB)
     results, gpu_info, new_embs, new_ref_embs = _colorize_on_gpu(
         pages, references, params, library_sets, library_embs, list(chain_references), ref_embs,
-        list(skin_references),
+        list(skin_references), hints,
     )
     with _CACHE_LOCK:
         LIBRARY_EMB.update(new_embs)
