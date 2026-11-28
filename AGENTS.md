@@ -67,8 +67,9 @@ pages a day.
    one, so don't build features that need input per archive (picking reference pages, recolor
    with picks). One-time global setup, such as the bucket's skin references, is fine.
 9. **Quality changes: test first, ship only what helps.**
-   - A change that doesn't affect GPU time per page may ship for a small gain, as long as
-     nothing gets worse.
+   - A change that doesn't affect GPU time per page may ship for a small gain. Judge the net
+     result: when most bad pages get better, a few small regressions are acceptable (the owner's
+     call, 2026-11-28). Say which pages got worse.
    - A change that costs GPU time ships only for a substantial gain.
    - Test on pages that actually look bad (scan colored archives for the worst pages), not on
      pages that are already good.
