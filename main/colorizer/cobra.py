@@ -411,6 +411,7 @@ class CobraColorizer:
         library_emb: torch.Tensor | None = None,
         chain_references: list[Image.Image] | None = None,
         embedding_cache: dict | None = None,
+        skin_references: list[Image.Image] | None = None,
     ) -> list[PageResult]:
         """`library_emb`: output of `index_library(library)`; computed here if omitted.
         Callers should compute it once and reuse it across calls.
@@ -420,12 +421,17 @@ class CobraColorizer:
         without displacing the series references (the anchor against drift).
 
         `embedding_cache`: reference embeddings by (content hash, resolution); new entries are
-        added in place so callers can keep them across calls."""
+        added in place so callers can keep them across calls.
+
+        `skin_references`: colored manga pages with natural bare skin, from any series. Their own
+        pool (`params.skin_top_k` per quadrant) gives bare skin a color source when the series
+        references show little of it (a cover with clothed characters), without crowding them out."""
         chain_references = chain_references or []
+        skin_references = skin_references or []
         if params.style not in self.styles:
             raise ValueError(f"Style {params.style!r} not loaded; available: {list(self.styles)}")
         use_library = bool(library) and params.library_top_k > 0
-        if not references and not chain_references and not use_library:
+        if not references and not chain_references and not skin_references and not use_library:
             raise ValueError("Cobra needs colored reference images, or the color library enabled.")
         if params.background_pass and not library:
             raise ValueError("background_pass needs the color library.")
@@ -451,7 +457,11 @@ class CobraColorizer:
             t = time.perf_counter()
             pools = []
             # No series references (archive without color pages): the library alone sets the palette.
-            ref_pools = (("series", references, params.top_k), ("chain", chain_references, params.chain_top_k))
+            ref_pools = (
+                ("series", references, params.top_k),
+                ("skin", skin_references, params.skin_top_k),
+                ("chain", chain_references, params.chain_top_k),
+            )
             for name, refs, k in ref_pools:
                 if not refs or k <= 0:
                     continue
@@ -518,6 +528,7 @@ class CobraColorizer:
                         "input_size": list(page.size),
                         "reference_patches": len(ref_patches),
                         "chain_patches": len(index_cache.get(("chain", resolution), ([], None))[0]),
+                        "skin_patches": len(index_cache.get(("skin", resolution), ([], None))[0]),
                         "library_patches": int(library_emb.shape[0]) if use_library else 0,
                         **retrieval_info,
                     },

@@ -118,6 +118,11 @@ class Layout:
     def chunk(self, job_id: str, n: int) -> str:
         return f"{self.chunks(job_id)}{n:05d}.zip"
 
+    def skin_references(self) -> str:
+        """Colored pages with natural bare skin, used by every job (see `main.jobs.Worker`). Kept out of
+        the bucket's 30-day lifecycle rule, which only covers raw/, jobs/ and colored/."""
+        return f"{self.prefix}/references/skin/"
+
     def job_prefixes(self, job_id: str) -> list[str]:
         return [f"{self.prefix}/{part}/{job_id}/" for part in ("raw", "colored", "jobs")]
 

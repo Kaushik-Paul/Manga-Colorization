@@ -44,11 +44,11 @@ class SpaceGpuClient:
                 self._client = Client(self.space_id, hf_token=self.hf_token, verbose=False)
             return self._client
 
-    def colorize(self, pages, references, chain, options: JobOptions) -> GpuResult:
+    def colorize(self, pages, references, chain, options: JobOptions, skin=()) -> GpuResult:
         from main.gpu import HANDOFF, HandoffRequest, job_params
 
-        params, library_sets = job_params(options, has_references=bool(references))
-        request = HandoffRequest(list(pages), list(references), list(chain), params, library_sets)
+        params, library_sets = job_params(options, has_references=bool(references), has_skin=bool(skin))
+        request = HandoffRequest(list(pages), list(references), list(chain), params, library_sets, list(skin))
         handoff_id = HANDOFF.put(request)
         try:
             self._get_client().predict(handoff_id, auth.internal_key(), api_name="/gpu_handoff")
@@ -68,10 +68,12 @@ class SpaceGpuClient:
 class DirectGpuClient:
     """In-process call (local development only; on ZeroGPU it would use the anonymous quota)."""
 
-    def colorize(self, pages, references, chain, options: JobOptions) -> GpuResult:
+    def colorize(self, pages, references, chain, options: JobOptions, skin=()) -> GpuResult:
         from main.gpu import HandoffRequest, job_params, run_batch
 
-        params, library_sets = job_params(options, has_references=bool(references))
-        request = HandoffRequest(list(pages), list(references), list(chain), params, library_sets)
-        request.result = run_batch(request.pages, request.references, params, library_sets, request.chain)
+        params, library_sets = job_params(options, has_references=bool(references), has_skin=bool(skin))
+        request = HandoffRequest(list(pages), list(references), list(chain), params, library_sets, list(skin))
+        request.result = run_batch(
+            request.pages, request.references, params, library_sets, request.chain, request.skin
+        )
         return _result(request)
