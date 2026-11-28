@@ -187,6 +187,10 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 - Job status `cancelled` is shown as **Paused**: Pause keeps every checkpoint, Resume continues.
   Deleting is the only way to drop a job. "Download so far" (`Worker.package_partial`) writes to
   the final archive's key and sets `Job.partial_pages`; finishing the job overwrites it.
+- The preview panel sits below the tabs and serves both. Library items open it with
+  `libview:<id>`, which also works for paused, failed and orphaned archives: the colored pages
+  are unpacked from the stored archive (`Handlers._ensure_local`). Active jobs' pages are left
+  to the worker.
 - The library listing is cached for 60 s to save GCS class A ops; storage usage is cached for
   10 min.
 

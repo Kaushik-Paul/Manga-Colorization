@@ -257,7 +257,9 @@ def status_bar(
 RETENTION_DAYS = 30  # bucket lifecycle rule: objects are deleted 30 days after upload
 
 
-def library_list(items: list[LibraryItem], urls: dict[str, str | None], now: float | None = None) -> str:
+def library_list(
+    items: list[LibraryItem], urls: dict[str, str | None], now: float | None = None, selected: str | None = None
+) -> str:
     """Colored archives currently in the bucket (`JobStore.library`)."""
     now = now or time.time()
     total = sum(i.size for i in items)
@@ -286,6 +288,7 @@ def library_list(items: list[LibraryItem], urls: dict[str, str | None], now: flo
             if url
             else ""
         )
+        preview = _button("libview", item.job_id, "Preview")
         delete = _button(
             "libdel",
             item.job_id,
@@ -294,10 +297,11 @@ def library_list(items: list[LibraryItem], urls: dict[str, str | None], now: flo
             confirm=f"Delete “{item.name}” and its upload from storage? This can't be undone.",
         )
         rows.append(
-            f'<article class="mc-job mc-lib-item" data-key="lib-{html.escape(item.key)}">'
+            f'<article class="mc-job mc-lib-item{" mc-job-selected" if item.job_id == selected else ""}" '
+            f'data-key="lib-{html.escape(item.key)}">'
             f'<header class="mc-job-head"><h3 class="mc-job-name" title="{html.escape(item.name)}">'
             f"{html.escape(item.name)}</h3></header>"
             f'<div class="mc-job-meta">{" · ".join(html.escape(m) for m in meta)}</div>'
-            f'<div class="mc-job-actions">{download}{delete}</div></article>'
+            f'<div class="mc-job-actions">{download}{preview}{delete}</div></article>'
         )
     return head + '<div class="mc-jobs">' + "".join(rows) + "</div>"
