@@ -213,3 +213,5 @@ output/*
 !output/.gitkeep
 # Local session handoff notes for the next agent (not part of the project)
 HANDOFF.md
+# Local brief of unsolved quality problems for future agents (not part of the project)
+FUTURE_FIXES.md
