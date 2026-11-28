@@ -19,7 +19,8 @@ model choice and the quality and speed decisions.
 2. Drop one or more `.zip`/`.cbz` files. The panel shows the page count and an estimated GPU time.
 3. Optionally adjust:
    - **Color boost:** Off, Subtle (the default) or Medium.
-   - **Background variety:** colors from a generic scene library.
+   - **Background variety:** colors from a generic scene library. Off by default: it adds stray
+     cyan, green and yellow. Archives without colored pages always use the library.
    - **Carry colors from page to page:** experimental, off by default.
 4. Press **Start colorizing**. You can close the tab; the job runs on the server.
 5. When the card says **Done**, use **Download** (the upload's name plus ` (colored)`) or
@@ -48,7 +49,8 @@ browser ◀── signed download link (exact file name) ───────�
 Per page the model colors a 704×928-class version guided by the colored references, a few
 skin references (colored pages with natural bare skin, kept privately in the bucket under
 `colorization/references/skin/`, so bare skin isn't painted in the colors of a cover's clothes)
-and a generic scene library for background variety. The final page then takes line art, text and
+and, when Background variety is on or the archive has no colored pages, a generic scene
+library. The final page then takes line art, text and
 screentone from the original at full resolution and only color from the model.
 
 ## GPU quota

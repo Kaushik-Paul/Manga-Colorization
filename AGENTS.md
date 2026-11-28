@@ -94,9 +94,10 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 
 1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
    references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
-   below) and, if "Background variety" is on, the generic scene library (top-k 1 with skin
-   references, 2 without). Each pool picks its own patches per page quadrant, so one pool can't
-   crowd out another, and a page always gets 4 patches per quadrant (the GPU cost).
+   below) and, if "Background variety" is on (off by default) or the archive has no colored
+   pages, the generic scene library (top-k 1 with skin references, 2 without). Each pool picks
+   its own patches per page quadrant, so one pool can't crowd out another. The patch count per
+   quadrant sets the GPU cost: 3 by default, 4 with the library.
 2. `_detail` merge (CPU): line art, text and screentone come from the original at full
    resolution; only chroma and blurred shading come from the model.
 3. The `subtle` color preset (mean chroma +45 %, luma −3 %) is the default; `medium` is the
@@ -212,8 +213,8 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   `_detail` merge (PSNR 41–45 dB).
 - **Color library ("Background variety"):**
   - It adds some variety, but also stray cyan, green and yellow on backgrounds and skin.
-  - On archive 273529, turning it off removed most of that and is cheaper. Whether off becomes
-    the default is the user's call.
+  - On archive 273529, turning it off removed most of that and is cheaper, so it is off by
+    default since 2026-11-28 (the user's decision). Archives without colored pages still use it.
   - Library top-k 4 leaked scene colors into a character's hair, so it stays at 2.
 - **Rejected or off:**
   - Two-pass backgrounds: about 5 % better for 2× the GPU. The user only accepts costlier
