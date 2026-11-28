@@ -64,6 +64,13 @@ class Settings:
     daily_gpu_budget_minutes: float = _float("DAILY_GPU_BUDGET_MINUTES", 36)  # ZeroGPU PRO quota is 40
     # Never let jobs take the real quota below this: past zero ZeroGPU may bill prepaid credits.
     gpu_quota_reserve_minutes: float = _float("GPU_QUOTA_RESERVE_MINUTES", 3)
+    # Keep the daily quota reset at this local time (main/quota_anchor.py): a tiny GPU call right
+    # after each refill starts the next 24 h clock. "" or "off" disables it.
+    quota_anchor_time: str = os.environ.get("QUOTA_ANCHOR_TIME", "00:30")
+    quota_anchor_tz: str = os.environ.get("QUOTA_ANCHOR_TZ", "Asia/Kolkata")
+    # A reset that drifted further than this past the anchor time isn't pinged, so the next
+    # anchor time moves it back exactly.
+    quota_anchor_tolerance_minutes: float = _float("QUOTA_ANCHOR_TOLERANCE_MINUTES", 60)
     work_dir: str = os.environ.get("WORK_DIR", "/tmp/manga-colorizer")
     max_upload_mb: int = _int("MAX_UPLOAD_MB", 1024)
 

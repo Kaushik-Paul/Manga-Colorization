@@ -134,6 +134,17 @@ def _colorize_on_gpu(
     return [(r.image, r.background, r.timings, r.info) for r in results], gpu_info, new_embs, new_ref_embs
 
 
+@spaces.GPU(duration=10)
+def anchor_on_gpu() -> dict:
+    """The smallest real GPU call: starts the daily quota clock at the anchor time
+    (`main.quota_anchor`). Costs a few seconds of quota, mostly ZeroGPU's per-call overhead."""
+    import torch
+
+    t = time.perf_counter()
+    value = float(torch.ones(1, device="cuda").sum().item()) if torch.cuda.is_available() else 0.0
+    return {"gpu_function_seconds": round(time.perf_counter() - t, 3), "value": value}
+
+
 def run_batch(
     pages: list[Image.Image],
     references: list[Image.Image],

@@ -41,7 +41,8 @@ from main.colorizer.skin_hints import get_skin_hinter  # noqa: E402
 from main.config import settings  # noqa: E402
 from main.gpu_client import DirectGpuClient, SpaceGpuClient  # noqa: E402
 from main.jobs import Budget, JobStore, Worker  # noqa: E402
-from main.quota import HubQuota  # noqa: E402
+from main.quota import HubQuota, fetch_quota  # noqa: E402
+from main.quota_anchor import QuotaAnchor, parse_anchor  # noqa: E402
 
 log = logging.getLogger("app")
 
@@ -77,6 +78,26 @@ WORKER = Worker(
     skin_hinter=get_skin_hinter(),
 )
 WORKER.start()
+
+
+def _start_quota_anchor() -> QuotaAnchor | None:
+    """Daily tiny GPU call that keeps the quota reset at `QUOTA_ANCHOR_TIME` (Space only)."""
+    anchor, client = parse_anchor(settings.quota_anchor_time), WORKER.gpu
+    token = os.environ.get("HF_TOKEN")
+    if anchor is None or not token or not isinstance(client, SpaceGpuClient):
+        return None
+    qa = QuotaAnchor(
+        fetch=lambda: fetch_quota(token),
+        ping=client.anchor_ping,
+        anchor=anchor,
+        tz=settings.quota_anchor_tz,
+        tolerance_seconds=settings.quota_anchor_tolerance_minutes * 60,
+    )
+    qa.start()
+    return qa
+
+
+QUOTA_ANCHOR = _start_quota_anchor()
 SERVICES = ui.Services(STORAGE, STORE, WORKER, QUOTA, QUOTA_RESERVE_S, CALL_TIMES)
 
 
@@ -90,6 +111,13 @@ def gpu_handoff(handoff_id: str, key: str) -> dict:
         raise gr.Error(str(exc)) from exc
 
 
+def gpu_anchor(key: str) -> dict:
+    """Hidden endpoint for the quota anchor's tiny GPU call (main/quota_anchor.py)."""
+    if not auth.verify_internal(key):
+        raise gr.Error("Unauthorized.")
+    return gpu.anchor_on_gpu()
+
+
 def _register_internal_apis() -> None:
     """Hidden, key-protected endpoints: the worker's GPU handoff and the benchmark probe."""
     with gr.Column(visible=False):
@@ -100,6 +128,17 @@ def _register_internal_apis() -> None:
         inputs=[handoff_id, key],
         outputs=handoff_out,
         api_name="gpu_handoff",
+        concurrency_limit=1,
+        concurrency_id=GPU_CONCURRENCY,
+    )
+    with gr.Column(visible=False):
+        anchor_key, anchor_out = gr.Textbox(), gr.JSON()
+        anchor_btn = gr.Button()
+    anchor_btn.click(
+        gpu_anchor,
+        inputs=[anchor_key],
+        outputs=anchor_out,
+        api_name="gpu_anchor",
         concurrency_limit=1,
         concurrency_id=GPU_CONCURRENCY,
     )

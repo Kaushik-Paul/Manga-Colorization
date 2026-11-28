@@ -64,6 +64,15 @@ class SpaceGpuClient:
             raise RuntimeError("GPU endpoint returned without a result")
         return _result(request)
 
+    def anchor_ping(self) -> dict:
+        """Tiny GPU call through the Space's own `/gpu_anchor` endpoint (owner's quota)."""
+        try:
+            return self._get_client().predict(auth.internal_key(), api_name="/gpu_anchor")
+        except Exception:
+            with self._lock:
+                self._client = None
+            raise
+
 
 class DirectGpuClient:
     """In-process call (local development only; on ZeroGPU it would use the anonymous quota)."""
