@@ -52,7 +52,9 @@ skin references (colored pages with natural bare skin, kept privately in the buc
 and, when Background variety is on or the archive has no colored pages, a generic scene
 library. Smaller crops of each colored page are offered too, so one character's colors (a navy
 dress) aren't mixed with the rest of the cover (green train seats). The final page then takes line art, text and
-screentone from the original at full resolution and only color from the model.
+screentone from the original at full resolution and only color from the model. Last, green, cyan
+or blue on a character that none of the colored pages has (green pubic hair, a cyan chest) is
+toned down toward the nearest color of those pages; backgrounds are left alone.
 
 ## GPU quota
 

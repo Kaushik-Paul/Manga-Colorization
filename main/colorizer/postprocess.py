@@ -4,6 +4,8 @@
   full resolution and take color from the model output.
 - `enhance_color`: make faded model colors richer without touching neutral areas
   (white paper, gray tones, black lines).
+- `guard_cool_colors`: tone down green, cyan and blue on characters when the archive's
+  colored pages have nothing close to them (green pubic hair, cyan skin).
 
 Both run on the Space's CPU side after the ZeroGPU call, or locally on saved outputs
 (see `main/scripts/postprocess_preview.py`) to tune settings for free.
@@ -11,6 +13,7 @@ Both run on the Space's CPU side after the ZeroGPU call, or locally on saved out
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -112,3 +115,85 @@ def composite_passes(
     m = Image.fromarray((np.clip(mask, 0, 1) * 255).astype(np.uint8)).resize(character.size, Image.BILINEAR)
     m = m.filter(ImageFilter.MaxFilter(grow)).filter(ImageFilter.GaussianBlur(feather))
     return Image.composite(character.convert("RGB"), background.convert("RGB").resize(character.size), m)
+
+
+# ---- palette guard: stray cool colors on characters ----
+
+PALETTE_SIZE = 16  # k-means colors taken from the archive's colored pages
+_PALETTE_MIN_CHROMA = 6.0  # reference pixels below this are gray and say nothing about color
+_GUARD_NEAR = 8.0  # chroma distance to the nearest reference color that is left alone
+_GUARD_FAR = 20.0  # from this distance on, the pixel is pulled in fully (to _GUARD_NEAR)
+_GUARD_MIN_AREA = 0.002  # pages with fewer outlier pixels skip the character mask (saves ~1 s CPU)
+
+
+def reference_palette(images: list[Image.Image], k: int = PALETTE_SIZE, seed: int = 0) -> np.ndarray | None:
+    """The main colors (Cb, Cr offsets from neutral, shape (k, 2)) of the colored reference pages,
+    by k-means on their colored pixels. None if the references hold too little color."""
+    pts = []
+    for img in images:
+        small = img.convert("RGB")
+        small.thumbnail((512, 512))
+        c = _ycbcr(small)[..., 1:].reshape(-1, 2) - 128.0
+        pts.append(c[np.hypot(c[:, 0], c[:, 1]) > _PALETTE_MIN_CHROMA])
+    pts = np.concatenate(pts) if pts else np.empty((0, 2), np.float32)
+    if len(pts) < 50 * k:
+        return None
+    rng = np.random.default_rng(seed)
+    if len(pts) > 20000:
+        pts = pts[rng.choice(len(pts), 20000, replace=False)]
+    centers = pts[rng.integers(len(pts))][None]
+    for _ in range(1, k):  # k-means++ seeding
+        d = ((pts[:, None] - centers[None]) ** 2).sum(-1).min(1)
+        if d.sum() <= 0:
+            break
+        centers = np.vstack([centers, pts[rng.choice(len(pts), p=d / d.sum())]])
+    for _ in range(30):
+        label = ((pts[:, None] - centers[None]) ** 2).sum(-1).argmin(1)
+        new = np.array([pts[label == i].mean(0) if (label == i).any() else centers[i] for i in range(len(centers))])
+        done = np.allclose(new, centers, atol=0.1)
+        centers = new
+        if done:
+            break
+    return centers.astype(np.float32)
+
+
+def _cool_outliers(cb: np.ndarray, cr: np.ndarray, palette: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per pixel: pull strength in [0, 1] and the chroma it is pulled to. Only cool hues (Cr < 0:
+    green, cyan, blue) that are far from every reference color get a strength; warm colors
+    (skin, hair, red, brown) never move."""
+    c = np.stack([cb, cr], -1)
+    d = np.linalg.norm(c[..., None, :] - palette, axis=-1)
+    nearest = palette[d.argmin(-1)]
+    dist = d.min(-1)
+    t = _smoothstep(dist, _GUARD_NEAR, _GUARD_FAR)
+    t *= np.clip((np.hypot(cb, cr) - _NEUTRAL_CHROMA) / 8.0, 0.0, 1.0)  # gray stays gray
+    t *= np.clip((-cr - 2.0) / 6.0, 0.0, 1.0)  # cool hues only
+    target = nearest + (c - nearest) * (_GUARD_NEAR / np.maximum(dist, 1e-3))[..., None]
+    return t, target
+
+
+def guard_cool_colors(
+    colored: Image.Image, palette: np.ndarray | None, character_mask: Callable[[Image.Image], np.ndarray]
+) -> tuple[Image.Image, float]:
+    """Move stray green/cyan/blue on characters toward the nearest color of the reference pages.
+
+    Cobra sometimes paints skin cyan or hair green when no reference patch fits; the colored
+    pages of the archive say which colors the characters really have. Backgrounds are left
+    alone (`character_mask`, called only when the page has outlier pixels at all, gives the
+    character probability at `colored`'s size). Returns the image and the changed fraction."""
+    if palette is None:
+        return colored, 0.0
+    ycc = _ycbcr(colored)
+    cb, cr = ycc[..., 1] - 128.0, ycc[..., 2] - 128.0
+    t, target = _cool_outliers(cb, cr, palette)
+    if (t > 0.05).mean() < _GUARD_MIN_AREA:
+        return colored, 0.0
+    t = t * np.clip(character_mask(colored), 0.0, 1.0)
+    if not (t > 1e-3).any():
+        return colored, 0.0
+    ycc[..., 1] = cb + t * (target[..., 0] - cb) + 128.0
+    ycc[..., 2] = cr + t * (target[..., 1] - cr) + 128.0
+    # Untouched pixels keep their exact RGB (the YCbCr round trip is off by a level or two).
+    src = np.asarray(colored.convert("RGB"))
+    out = np.where((t > 1e-3)[..., None], np.asarray(_to_rgb(ycc)), src)
+    return Image.fromarray(np.ascontiguousarray(out)), float((t > 0.05).mean())
