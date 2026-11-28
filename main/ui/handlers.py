@@ -28,6 +28,7 @@ from main import storage as storage_mod
 from main.archive import ArchiveError, page_names, read_page, read_pages
 from main.config import settings
 from main.jobs import (
+    ACTIVE,
     DONE,
     DOWNLOAD_URL_TTL,
     PACKAGING,
@@ -225,29 +226,39 @@ class Handlers:
         )  # fmt: skip
         return job_list(views), stats
 
-    def _ensure_local(self, job: Job) -> Path:
-        """Workspace with the source archive and colored pages (re-downloaded after a restart)."""
-        ws = self.s.worker.workspace(job.id)
+    def _ensure_local(self, job_id: str, name: str, status: str | None) -> Path:
+        """Workspace with the source archive and colored pages (re-downloaded after a restart).
+        `status` is None for an archive whose job record is gone (Library tab)."""
+        ws = self.s.worker.workspace(job_id)
         pages_dir = ws / "pages"
         pages_dir.mkdir(parents=True, exist_ok=True)
         source = ws / "source.zip"
         if not source.exists():
-            self.s.storage.download_file(self.s.store.layout.raw(job.id, job.name), source)
-        if job.status == DONE and not any(pages_dir.iterdir()):
+            self.s.storage.download_file(self.s.store.layout.raw(job_id, name), source)
+        if status in ACTIVE or any(pages_dir.iterdir()):
+            return ws  # an active job's pages belong to the worker; it fills pages/ itself
+        # Done, paused, failed or orphaned: unpack the colored pages from the stored archive. Never
+        # wait for the job's lock: a resume may have just taken it for the whole run.
+        lock = self.s.worker.job_lock(job_id)
+        if not lock.acquire(blocking=False):
+            return ws
+        try:
             colored = ws / "colored.zip"
-            self.s.storage.download_file(self.s.store.layout.colored(job.id, job.name), colored)
+            self.s.storage.download_file(self.s.store.layout.colored(job_id, name), colored)
             originals = {e.index: e.data for e in read_pages(source)}
             for entry in read_pages(colored):
                 if originals.get(entry.index) != entry.data:  # only pages that were colorized
                     (pages_dir / f"{entry.index:05d}{entry.ext}").write_bytes(entry.data)
             colored.unlink()
+        finally:
+            lock.release()
         return ws
 
-    def _preview(self, job: Job):
+    def _preview(self, job_id: str, name: str, status: str | None):
         try:
-            ws = self._ensure_local(job)
+            ws = self._ensure_local(job_id, name, status)
         except Exception as exc:
-            log.exception("Preview of %s failed", job.id)
+            log.exception("Preview of %s failed", job_id)
             raise gr.Error(f"Couldn't load the preview: {exc}") from exc
         pages = sorted((ws / "pages").iterdir())
         names = page_names(ws / "source.zip")
@@ -256,7 +267,7 @@ class Handlers:
             index = int(p.stem)
             items.append((_thumb(p, 360), names[index - 1] if index <= len(names) else p.name))
         title = (
-            "<h2 class='mc-panel-title'>Preview</h2><p class='mc-panel-sub'>"
+            f"<h2 class='mc-panel-title'>Preview</h2><p class='mc-panel-sub'>{html.escape(name)} · "
             f"{len(pages)} colored pages · click a page to compare it with the original</p>"
         )
         slider = _compare(ws, pages[0]) if pages else None
@@ -357,6 +368,13 @@ class Handlers:
             self._library = None
             gr.Info(f"Deleted {stored.name if stored else job_id}")
             return closed if selected == job_id else (selected, *_unchanged())
+        if action == "libview":  # Library tab: any stored archive, with or without a job record
+            stored = next((i for i in self._library_items() if i.job_id == job_id), None)
+            if stored is None:
+                gr.Warning("That archive is no longer in the bucket.")
+                return selected, *_unchanged()
+            job = self.s.store.get(job_id)
+            return job_id, *self._preview(job_id, stored.name, job.status if job else None)
         if action == "quota":  # refresh button on the quota pill
             if self.s.quota.refresh() is None:
                 gr.Warning("Couldn't read the GPU quota from Hugging Face right now.")
@@ -394,7 +412,7 @@ class Handlers:
             if selected == job_id:
                 return closed
         elif action == "preview":
-            return job_id, *self._preview(job)
+            return job_id, *self._preview(job.id, job.name, job.status)
         return selected, *_unchanged()
 
     # ------------------------------------------------------------ preview and library
@@ -411,7 +429,7 @@ class Handlers:
     def close_preview(self):
         return None, gr.update(visible=False), [], None
 
-    def render_library(self, token: str | None):
+    def render_library(self, token: str | None, selected: str | None = None):
         if not _authed(token):
             return gr.skip()
         try:
@@ -419,4 +437,4 @@ class Handlers:
         except Exception as exc:
             log.exception("Could not list the bucket")
             return f"<p class='mc-panel-sub'>Couldn't list the bucket: {html.escape(str(exc))}</p>"
-        return library_list(items, {i.key: self._signed(i.key, i.name) for i in items})
+        return library_list(items, {i.key: self._signed(i.key, i.name) for i in items}, selected=selected)

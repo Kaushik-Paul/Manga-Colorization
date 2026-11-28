@@ -101,21 +101,23 @@ def build_ui(services: Services, register_apis: Callable[[], None] | None = None
                             jobs_html = gr.HTML(elem_id="mc-jobs-src", elem_classes="mc-hidden")
                             gr.HTML('<div id="mc-jobs-view"></div>')  # see assets.HEAD
 
-                    with gr.Column(visible=False, elem_classes="mc-panel") as preview_view:
-                        with gr.Row(equal_height=False, elem_classes="mc-preview-head"):
-                            preview_title = gr.HTML()
-                            close_btn = gr.Button("Close", size="sm", variant="secondary", scale=0, min_width=80)
-                        with gr.Row(equal_height=False):
-                            gallery = gr.Gallery(
-                                show_label=False, columns=3, height=560, allow_preview=False,
-                                object_fit="contain", scale=3, min_width=280,
-                            )  # fmt: skip
-                            slider = gr.ImageSlider(
-                                label="Original / colored", height=560, scale=2, type="pil", min_width=280
-                            )
                 with gr.Tab("Library") as library_tab:
                     with gr.Column(elem_classes="mc-panel"):
                         library_html = gr.HTML()
+
+            # Below the tabs, so a preview opened from either tab shows under it.
+            with gr.Column(visible=False, elem_classes="mc-panel") as preview_view:
+                with gr.Row(equal_height=False, elem_classes="mc-preview-head"):
+                    preview_title = gr.HTML()
+                    close_btn = gr.Button("Close", size="sm", variant="secondary", scale=0, min_width=80)
+                with gr.Row(equal_height=False):
+                    gallery = gr.Gallery(
+                        show_label=False, columns=3, height=560, allow_preview=False,
+                        object_fit="contain", scale=3, min_width=280,
+                    )  # fmt: skip
+                    slider = gr.ImageSlider(
+                        label="Original / colored", height=560, scale=2, type="pil", min_width=280
+                    )
 
             # Job-card buttons (HTML) talk to these through the page script in assets.HEAD.
             action_box = gr.Textbox(elem_id="mc-action", elem_classes="mc-hidden", show_label=False)
@@ -144,13 +146,17 @@ def build_ui(services: Services, register_apis: Callable[[], None] | None = None
             outputs=[selected, preview_view, gallery, slider, preview_title],
             concurrency_limit=4,
         ).then(lambda: "", outputs=last_sig).then(h.refresh, **refresh_io).then(
-            h.render_library, inputs=session, outputs=library_html, show_progress="hidden"
+            h.render_library, inputs=[session, selected], outputs=library_html, show_progress="hidden"
         )
-        library_tab.select(h.render_library, inputs=session, outputs=library_html, show_progress="hidden")
+        library_tab.select(
+            h.render_library, inputs=[session, selected], outputs=library_html, show_progress="hidden"
+        )
         gallery.select(h.select_page, inputs=[selected, session], outputs=slider)
         close_btn.click(h.close_preview, outputs=[selected, preview_view, gallery, slider]).then(
             lambda: "", outputs=last_sig
-        ).then(h.refresh, **refresh_io)
+        ).then(h.refresh, **refresh_io).then(
+            h.render_library, inputs=[session, selected], outputs=library_html, show_progress="hidden"
+        )
 
         if register_apis:
             register_apis()

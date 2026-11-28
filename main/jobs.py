@@ -489,13 +489,13 @@ class Worker:
     def workspace(self, job_id: str) -> Path:
         return self.work_dir / job_id
 
-    def _lock_for(self, job_id: str) -> threading.Lock:
+    def job_lock(self, job_id: str) -> threading.Lock:
         """One job's workspace is used by one thread at a time (the worker or a "download so far")."""
         with self._job_locks_guard:
             return self._job_locks.setdefault(job_id, threading.Lock())
 
     def run_job(self, job_id: str) -> None:
-        with self._lock_for(job_id):
+        with self.job_lock(job_id):
             self._run_job(job_id)
 
     def _run_job(self, job_id: str) -> None:
@@ -622,7 +622,7 @@ class Worker:
         """Archive of what is finished so far, for a paused, failed or quota-waiting job: same name,
         entries and order as the upload, colored pages where finished and the original page
         everywhere else. Stored where the final archive goes; finishing the job replaces it."""
-        with self._lock_for(job_id):
+        with self.job_lock(job_id):
             job = self.store.get(job_id)
             if job is None:
                 raise ValueError("That archive no longer exists.")
