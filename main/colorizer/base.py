@@ -58,6 +58,24 @@ def reference_tiles(images: list[Image.Image], grid: int = TILE_GRID) -> list[Im
     return tiles
 
 
+def hint_inputs(sketch: Image.Image, hint: Image.Image | None) -> tuple[Image.Image, Image.Image]:
+    """Cobra's color-hint inputs for one page: (mask at latent size, hint color image at sketch size).
+
+    `hint`: RGBA at any size; RGB is the wanted color, alpha >= 128 marks hinted pixels. Upstream's
+    demo paints 16x16 squares of color onto the sketch and marks the same squares in the mask
+    (255), downscaled to 1/8 (the latent grid). Without a hint the mask is all black and the hint
+    color image is the sketch itself, which is what Cobra gets when nobody adds hints."""
+    w, h = sketch.size
+    if hint is None:
+        return Image.new("RGB", (w // 8, h // 8), "black"), sketch
+    hint = hint.convert("RGBA").resize((w, h), Image.NEAREST)
+    on = hint.getchannel("A").point(lambda v: 255 if v >= 128 else 0)
+    color = sketch.convert("RGB").copy()
+    color.paste(hint.convert("RGB"), mask=on)
+    mask = on.resize((w // 8, h // 8), Image.BOX).point(lambda v: 255 if v >= 128 else 0).convert("RGB")
+    return mask, color
+
+
 @dataclass
 class PageResult:
     image: Image.Image  # colorized output at the model's output resolution

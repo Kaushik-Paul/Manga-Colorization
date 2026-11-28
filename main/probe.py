@@ -93,6 +93,7 @@ def colorize_pages(
     skin_top_k=1,
     reference_tiles=True,
     palette_guard=True,
+    hint_files=None,
     api_key="",
 ):
     """API: /colorize_pages. Returns (output files, JSON report string).
@@ -100,6 +101,7 @@ def colorize_pages(
     `skin_files`: colored pages with natural bare skin, their own pool (`skin_top_k` per quadrant).
     `reference_tiles`: also offer 3x3 half-size crops of each reference (`ColorizeParams.reference_tiles`).
     `palette_guard`: tone down stray cool colors on characters, as the worker does (`guard_cool_colors`).
+    `hint_files`: RGBA color hints (`base.hint_inputs`), matched to pages by file stem.
     `api_key`: `main.auth.internal_key()` (the Space is public; this endpoint spends GPU quota)."""
     if not auth.verify_internal(api_key):
         raise gr.Error("Unauthorized.")
@@ -107,6 +109,8 @@ def colorize_pages(
     refs = _open(reference_files)
     chain = _open(chain_files)
     skin = _open(skin_files)
+    hint_by_stem = {Path(name).stem: img for name, img in _open(hint_files)}
+    hints = [hint_by_stem.get(Path(name).stem) for name, _ in pages]
     if not pages:
         raise gr.Error("Upload at least one page.")
     if len(pages) > settings.max_pages_per_call:
@@ -141,7 +145,8 @@ def colorize_pages(
     )
     requested = time.time()
     results, gpu_info, cached = run_batch(
-        [p for _, p in pages], [r for _, r in refs], params, library_sets, [c for _, c in chain], [s for _, s in skin]
+        [p for _, p in pages], [r for _, r in refs], params, library_sets, [c for _, c in chain], [s for _, s in skin],
+        hints if any(h is not None for h in hints) else None,
     )
     returned = time.time()
 
@@ -219,6 +224,7 @@ def register(gpu_concurrency_id: str) -> None:
         skin_top_k = gr.Number(value=1, precision=0)
         reference_tiles = gr.Checkbox(value=True)
         palette_guard = gr.Checkbox(value=True)
+        hint_files = gr.File(file_count="multiple")
         api_key = gr.Textbox()
         files = gr.File(file_count="multiple")
         report = gr.Textbox()
@@ -244,6 +250,7 @@ def register(gpu_concurrency_id: str) -> None:
             skin_top_k,
             reference_tiles,
             palette_guard,
+            hint_files,
             api_key,
         ],  # fmt: skip
         outputs=[files, report],
