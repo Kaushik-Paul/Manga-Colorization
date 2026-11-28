@@ -11,12 +11,21 @@ tells bare from covered:
   long axis, since small figures on a full page are easy to miss.
 - AnimeSeg v3 (Mask2Former, `VioletXF/manga-character-parts-coreml` ONNX export): class 1 is
   skin. It only runs on pages that have a bare box, as it is the slow part.
-- The hint color keeps the page's own (blurred) luminance, with the chroma of the skin on the
-  series' colored pages (the one with the most skin), or `POOL_CHROMA` if they show little skin.
+- Faces (AnimeSeg face + nose, eroded) are hinted too, except their darkest 40 %, which keeps
+  blush hatching and shadows the model's own.
+- The hint keeps the page's own (blurred) luminance. Its chroma depends on that luminance
+  (`SkinColor.ramp`): shaded skin is warmer than lit skin on colored pages, and one flat color
+  made shaded faces olive or lit ones white. The ramp comes from the series' colored pages where
+  they show enough skin per luminance band, else from the bucket's skin references (`POOL_RAMP`).
+- A character whose whole skin is drawn dark (median luminance under `DARK_SKIN_LUMA`, e.g. a
+  tanned woman in a flat gray tone) is skin color, not shading: the warm ramp turned her salmon,
+  so her body keeps the flat series chroma and her face gets no hint.
 
 Tested on 15 bad pages from 7 archives (2026-11-28): fixed white bare skin (Tenchou p27,
-Kaa-san p5) and purple legs (Osanazuma p20); clothes got no hint and kept their colors.
-Everything runs on the Space's CPU, outside the GPU function. Any failure means "no hint".
+Kaa-san p5) and purple legs (Osanazuma p20); clothes got no hint and kept their colors. The ramp
+and face hints (17 pages, same day) turned olive faces and bodies peach (Osanazuma p20, Tenchou
+p35, Hitodzuma p33) and warmed near-white faces. Everything runs on the Space's CPU, outside the
+GPU function. Any failure means "no hint".
 """
 
 from __future__ import annotations
@@ -27,6 +36,8 @@ import math
 import os
 import threading
 import time
+from collections import deque
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
@@ -50,11 +61,25 @@ SEG_REVISION = "455a6c49d8da28ccdaaa503b292550dea64af747"
 SEG_FILE = "body-skin.onnx"
 SEG_SIZE = 768
 SEG_SKIN = 1
+SEG_FACE = (2, 8)  # face, nose (eyes, brows, mouth keep the model's colors)
+SEG_ALL_SKIN = (1, 2, 8)
 SEG_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 SEG_STD = np.array([0.229, 0.224, 0.225], np.float32)
 
 POOL_CHROMA = (-16.0, 12.0)  # Cb, Cr (minus 128) of the bucket's skin references
 MIN_REFERENCE_SKIN = 0.02  # share of a colored page that must be skin to take its chroma
+# Luminance bands [edge, next edge) of the chroma ramp; pages brighter than the last band use it.
+RAMP_EDGES = np.arange(40, 236, 15)
+# Median (Cb, Cr) of the bucket's skin references per band (2026-11-28): shaded skin is warmer.
+POOL_RAMP = np.array(
+    [(-16, 24), (-15, 23), (-16, 23), (-16, 24), (-16, 24), (-16, 26), (-16, 27),
+     (-13, 35), (-14, 32), (-15, 30), (-18, 32), (-22, 19), (-17, 17)],
+    np.float32,
+)  # fmt: skip
+POOL_RAMP.flags.writeable = False
+MIN_BAND_PIXELS = 2000  # skin pixels a band needs on the series' pages to take their chroma
+LIT_FACE_PERCENTILE = 40  # face pixels darker than this percentile get no hint (blush, shadow)
+DARK_SKIN_LUMA = 165  # a character's median skin luminance below this: dark skin, not shading
 
 Box = tuple[int, int, int, int, str, float]  # x1, y1, x2, y2, label, score (page pixels)
 
@@ -129,6 +154,18 @@ def page_views(size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
         return [(0, 0, w, h), (0, 0, w, t), (0, h - t, w, h)]
     t = int(w * VIEW_SHARE)
     return [(0, 0, w, h), (0, 0, t, h), (w - t, 0, w, h)]
+
+
+@dataclass(frozen=True, eq=False)
+class SkinColor:
+    """The job's skin hint colors: `flat` (Cb, Cr) for dark-skinned characters, and `ramp`
+    (Cb, Cr) per `RAMP_EDGES` luminance band for everyone else."""
+
+    flat: tuple[float, float] = POOL_CHROMA
+    ramp: np.ndarray = field(default_factory=lambda: POOL_RAMP)
+
+
+POOL_COLOR = SkinColor()
 
 
 class BodyPartDetector:
@@ -220,15 +257,91 @@ def gate_mask(skin: np.ndarray, boxes: list[Box]) -> np.ndarray:
     return eroded & bare & ~covered
 
 
-def hint_image(page: Image.Image, mask: np.ndarray, chroma: tuple[float, float]) -> Image.Image:
-    """RGBA hint: the page's blurred luminance with the skin chroma; alpha = mask."""
+def blurred_luma(page: Image.Image, radius: float) -> np.ndarray:
     gray = page.convert("L")
-    y = np.asarray(gray.filter(ImageFilter.GaussianBlur(gray.width / 200)), np.float32)
-    planes = [y, np.full_like(y, 128 + chroma[0]), np.full_like(y, 128 + chroma[1])]
+    return np.asarray(gray.filter(ImageFilter.GaussianBlur(radius)), np.float32)
+
+
+def ramp_band(luma: np.ndarray) -> np.ndarray:
+    return np.clip(np.digitize(luma, RAMP_EDGES[:-1]) - 1, 0, len(RAMP_EDGES) - 2)
+
+
+def hint_image(page: Image.Image, mask: np.ndarray, color: SkinColor, flat: np.ndarray | None = None) -> Image.Image:
+    """RGBA hint: the page's blurred luminance with the skin chroma for that luminance (the flat
+    chroma where `flat`); alpha = mask. Luminance is capped so the color stays inside RGB:
+    clipping turned light hints near white and the skin pale."""
+    y = blurred_luma(page, page.width / 200)
+    band = ramp_band(y)
+    cb, cr = color.ramp[band, 0].astype(np.float32), color.ramp[band, 1].astype(np.float32)
+    if flat is not None:
+        cb, cr = np.where(flat, color.flat[0], cb), np.where(flat, color.flat[1], cr)
+    y = np.minimum(y, 253 - np.maximum.reduce([1.402 * cr, 1.772 * cb, -0.344 * cb - 0.714 * cr, 0 * cr]))
+    planes = [y, 128 + cb, 128 + cr]
     ycc = Image.merge("YCbCr", [Image.fromarray(np.clip(c, 0, 255).astype(np.uint8)) for c in planes])
     hint = ycc.convert("RGB").convert("RGBA")
     hint.putalpha(Image.fromarray(mask.astype(np.uint8) * 255))
     return hint
+
+
+def lit_face(labels: np.ndarray, luma: np.ndarray) -> np.ndarray:
+    """Face and nose pixels (eroded like the body mask), without the darkest ones."""
+    face = erode(np.isin(labels, SEG_FACE), max(3, int(labels.shape[1] * 0.012)) | 1)
+    if face.any():
+        face &= luma >= np.percentile(luma[face], LIT_FACE_PERCENTILE)
+    return face
+
+
+def _components(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """4-connected labels (1..n) of a small mask."""
+    out = np.zeros(mask.shape, np.int32)
+    n = 0
+    h, w = mask.shape
+    for y0, x0 in zip(*np.nonzero(mask), strict=True):
+        if out[y0, x0]:
+            continue
+        n += 1
+        out[y0, x0] = n
+        queue = deque([(y0, x0)])
+        while queue:
+            y, x = queue.popleft()
+            for v, u in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                if 0 <= v < h and 0 <= u < w and mask[v, u] and not out[v, u]:
+                    out[v, u] = n
+                    queue.append((v, u))
+    return out, n
+
+
+def dark_skin(labels: np.ndarray, luma: np.ndarray) -> np.ndarray:
+    """Regions of characters whose skin (body, face, nose) has a median luminance under
+    `DARK_SKIN_LUMA`. Regions are found at 1/8 scale, joined across thin lines."""
+    skin = np.isin(labels, SEG_ALL_SKIN)
+    h, w = skin.shape
+    small = Image.fromarray(skin.astype(np.uint8) * 255).resize((max(1, w // 8), max(1, h // 8)), Image.BOX)
+    regions, n = _components(np.asarray(small.filter(ImageFilter.MaxFilter(5))) > 64)
+    regions = np.asarray(Image.fromarray(regions).resize((w, h), Image.NEAREST))
+    dark = np.zeros(skin.shape, bool)
+    for k in range(1, n + 1):
+        region = regions == k
+        values = luma[region & skin]
+        if values.size and np.median(values) < DARK_SKIN_LUMA:
+            dark |= region
+    return dark
+
+
+def reference_ramp(pages: list[tuple[Image.Image, np.ndarray]]) -> np.ndarray:
+    """(Cb, Cr) per luminance band from colored pages' skin pixels; `POOL_RAMP` where a band has
+    fewer than `MIN_BAND_PIXELS`."""
+    ramp = POOL_RAMP.copy()
+    if not pages:
+        return ramp
+    ycc = [np.asarray(img.convert("RGB").convert("YCbCr"), np.float32)[skin] for img, skin in pages]
+    y, cb, cr = np.concatenate(ycc).T
+    band = np.digitize(y, RAMP_EDGES) - 1
+    for b in range(len(ramp)):
+        sel = band == b
+        if sel.sum() >= MIN_BAND_PIXELS:
+            ramp[b] = np.median(cb[sel]) - 128, np.median(cr[sel]) - 128
+    return ramp
 
 
 def reference_chroma(image: Image.Image, skin: np.ndarray) -> tuple[float, float, float]:
@@ -256,31 +369,45 @@ class SkinHinter:
                 self._segmenter = SkinSegmenter()
             return self._detector, self._segmenter
 
-    def chroma(self, references: list[Image.Image]) -> tuple[float, float]:
-        """Skin chroma of the series' colored page with the most skin, or `POOL_CHROMA`."""
-        best = None
+    def skin_color(self, references: list[Image.Image]) -> SkinColor:
+        """Flat chroma of the series' colored page with the most skin (else `POOL_CHROMA`), and
+        the ramp from all colored pages with enough skin (else `POOL_RAMP`)."""
         try:
             _, segmenter = self._models()
+            pages, best = [], None
             for ref in references:
-                share, cb, cr = reference_chroma(ref, segmenter.labels(ref) == SEG_SKIN)
-                if share >= MIN_REFERENCE_SKIN and (best is None or share > best[0]):
-                    best = (share, cb, cr)
+                skin = segmenter.labels(ref) == SEG_SKIN
+                share, cb, cr = reference_chroma(ref, skin)
+                if share >= MIN_REFERENCE_SKIN:
+                    pages.append((ref, skin))
+                    if best is None or share > best[0]:
+                        best = (share, cb, cr)
+            return SkinColor((best[1], best[2]) if best else POOL_CHROMA, reference_ramp(pages))
         except Exception as exc:
-            log.warning("Skin chroma from references failed, using the pool's: %s", exc)
-        return (best[1], best[2]) if best else POOL_CHROMA
+            log.warning("Skin color from references failed, using the pool's: %s", exc)
+            return POOL_COLOR
 
-    def hint(self, page: Image.Image, chroma: tuple[float, float]) -> Image.Image | None:
-        """RGBA hint for one grayscale page, or None (no bare skin found, or any error)."""
+    def hint(self, page: Image.Image, color: SkinColor) -> Image.Image | None:
+        """RGBA hint for one grayscale page, or None (no bare skin or face found, or any error)."""
         try:
             t = time.perf_counter()
             detector, segmenter = self._models()
             boxes = detector.detect_views(page)
-            if not any(b[4] in BARE and b[5] >= MIN_SCORE for b in boxes):
-                log.info("Skin hint: no bare box (%.1fs)", time.perf_counter() - t)
-                return None
-            mask = gate_mask(segmenter.labels(page) == SEG_SKIN, boxes)
-            log.info("Skin hint: %.1f%% of the page (%.1fs)", 100 * mask.mean(), time.perf_counter() - t)
-            return hint_image(page, mask, chroma) if mask.any() else None
+            labels = segmenter.labels(page)
+            body = np.zeros(labels.shape, bool)
+            if any(b[4] in BARE and b[5] >= MIN_SCORE for b in boxes):
+                body = gate_mask(labels == SEG_SKIN, boxes)
+            luma = blurred_luma(page, max(1.0, page.width / 400))
+            dark = dark_skin(labels, luma)
+            warm = (body | lit_face(labels, luma)) & ~dark
+            mask = warm | (body & dark)
+            log.info(
+                "Skin hint: %.1f%% of the page, %.1f%% dark skin (%.1fs)",
+                100 * mask.mean(),
+                100 * (mask & dark).mean(),
+                time.perf_counter() - t,
+            )
+            return hint_image(page, mask, color, flat=dark) if mask.any() else None
         except Exception as exc:
             log.warning("Skin hint skipped: %s", exc)
             return None
