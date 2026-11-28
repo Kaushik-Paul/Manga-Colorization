@@ -50,7 +50,8 @@ Per page the model colors a 704×928-class version guided by the colored referen
 skin references (colored pages with natural bare skin, kept privately in the bucket under
 `colorization/references/skin/`, so bare skin isn't painted in the colors of a cover's clothes)
 and, when Background variety is on or the archive has no colored pages, a generic scene
-library. The final page then takes line art, text and
+library. Smaller crops of each colored page are offered too, so one character's colors (a navy
+dress) aren't mixed with the rest of the cover (green train seats). The final page then takes line art, text and
 screentone from the original at full resolution and only color from the model.
 
 ## GPU quota
