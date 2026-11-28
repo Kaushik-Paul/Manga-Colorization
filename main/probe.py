@@ -25,6 +25,7 @@ from main.colorizer.postprocess import (
     reference_palette,
     restore_original_detail,
 )
+from main.colorizer.skin_hints import get_skin_hinter
 from main.config import settings
 from main.gpu import (
     BACKEND,
@@ -94,6 +95,7 @@ def colorize_pages(
     reference_tiles=True,
     palette_guard=True,
     hint_files=None,
+    skin_hints=False,
     api_key="",
 ):
     """API: /colorize_pages. Returns (output files, JSON report string).
@@ -102,6 +104,7 @@ def colorize_pages(
     `reference_tiles`: also offer 3x3 half-size crops of each reference (`ColorizeParams.reference_tiles`).
     `palette_guard`: tone down stray cool colors on characters, as the worker does (`guard_cool_colors`).
     `hint_files`: RGBA color hints (`base.hint_inputs`), matched to pages by file stem.
+    `skin_hints`: compute skin hints as the worker does (`skin_hints.SkinHinter`) for pages without a hint file.
     `api_key`: `main.auth.internal_key()` (the Space is public; this endpoint spends GPU quota)."""
     if not auth.verify_internal(api_key):
         raise gr.Error("Unauthorized.")
@@ -131,6 +134,16 @@ def colorize_pages(
         raise gr.Error("The background pass needs at least one library set.")
     if not refs and not chain and not (library_sets and int(library_top_k) > 0):
         raise gr.Error("Upload at least one colored reference image, or enable the color library.")
+    hint_seconds = 0.0
+    if skin_hints:  # after the checks above: this runs CPU models
+        t = time.perf_counter()
+        hinter = get_skin_hinter()
+        chroma = hinter.chroma([r for _, r in refs])
+        hints = [
+            h if h is not None else hinter.hint(img.convert("RGB"), chroma)
+            for h, (_, img) in zip(hints, pages, strict=True)
+        ]
+        hint_seconds = round(time.perf_counter() - t, 2)
     params = ColorizeParams(
         style=style,
         steps=int(steps),
@@ -186,6 +199,8 @@ def colorize_pages(
         "library_sets": {name: len(LIBRARY[name]) for name in library_sets},
         "pages": len(pages),
         "references": len(refs),
+        "skin_hint_seconds": hint_seconds,
+        "hinted_pages": sum(h is not None for h in hints),
         # Wall time from requesting the GPU to getting results back: includes queueing and
         # ZeroGPU acquisition. Quota is charged on effective GPU time, which is at least
         # gpu_function_seconds; check the HF billing page for the authoritative number.
@@ -225,6 +240,7 @@ def register(gpu_concurrency_id: str) -> None:
         reference_tiles = gr.Checkbox(value=True)
         palette_guard = gr.Checkbox(value=True)
         hint_files = gr.File(file_count="multiple")
+        skin_hints = gr.Checkbox(value=False)
         api_key = gr.Textbox()
         files = gr.File(file_count="multiple")
         report = gr.Textbox()
@@ -251,6 +267,7 @@ def register(gpu_concurrency_id: str) -> None:
             reference_tiles,
             palette_guard,
             hint_files,
+            skin_hints,
             api_key,
         ],  # fmt: skip
         outputs=[files, report],
