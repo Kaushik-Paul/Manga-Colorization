@@ -83,7 +83,7 @@ def build_ui(services: Services, register_apis: Callable[[], None] | None = None
                                     info="Richer, deeper colors after colorizing (no extra GPU time)",
                                 )  # fmt: skip
                                 variety = gr.Checkbox(
-                                    value=True, label="Background variety",
+                                    value=False, label="Background variety",
                                     info="Borrow colors from a generic scene library so backgrounds aren't all alike",
                                 )  # fmt: skip
                                 chain = gr.Checkbox(

@@ -60,7 +60,7 @@ PAUSED_MESSAGE = "Paused. Resume continues from the finished pages"
 @dataclass
 class JobOptions:
     color_preset: str = DEFAULT_PRESET
-    background_variety: bool = True  # generic scene library (library_top_k 2)
+    background_variety: bool = False  # generic scene library; off: fewer stray colors, 3 patches per quadrant not 4
     chain: bool = False  # previous call's pages as a low-weight pool (off: not clearly better, +0.4 s/page)
     steps: int = 10
     style: str = "shadow"
