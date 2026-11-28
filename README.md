@@ -66,6 +66,14 @@ runs out (past zero ZeroGPU can bill prepaid credits), continuing after the dail
 endpoint isn't a documented API: if it can't be read, the pill is hidden and the worker falls
 back to a rolling 24 h budget of its own measured use.
 
+The quota refills 24 h after the first GPU use following the last refill, so the reset time
+would follow whenever the first job of a day starts. The app keeps it at 00:30 IST instead
+(`main/quota_anchor.py`): when the quota is completely unused at that time, it makes a tiny GPU
+call (a few seconds of quota) that starts the next 24 h clock, and it wakes right at each refill so
+the reset drifts by only seconds a day. It never touches a quota that has been used. Moving the
+reset there the first time needs the GPU unused from a refill until 00:30 (once); a reset that
+drifted more than an hour late is left unused until the next 00:30, which moves it back.
+
 ## Space secrets
 
 | Secret | What |
@@ -81,7 +89,8 @@ upload, and soft delete turned off (soft-deleted bytes are billed). The skin ref
 `colorization/references/skin/` are kept; add or replace image files there to change them.
 
 Optional variables (defaults in `main/config.py`): `GPU_QUOTA_RESERVE_MINUTES` (3),
-`DAILY_GPU_BUDGET_MINUTES` (36, fallback only),
+`DAILY_GPU_BUDGET_MINUTES` (36, fallback only), `QUOTA_ANCHOR_TIME` (`00:30`, `off` disables),
+`QUOTA_ANCHOR_TZ` (`Asia/Kolkata`), `QUOTA_ANCHOR_TOLERANCE_MINUTES` (60),
 `MAX_PAGES_PER_CALL` (16), `MAX_UPLOAD_MB` (1024), `STORAGE_PREFIX` (`colorization`).
 
 ## Project layout
