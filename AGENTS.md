@@ -102,13 +102,18 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 | `main/auth.py` | Password, signed browser sessions, internal API key, login rate limit |
 | `main/archive.py` | Safe ZIP/CBZ reading (zip-bomb and path checks), natural page order |
 | `main/references.py` | Detects pages that are already colored |
-| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library, generated once with FLUX.2 [klein] 4B; prompts, seeds and model revision in `library.json`), `segment.py` |
+| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library, generated once with FLUX.2 [klein] 4B; prompts, seeds and model revision in `library.json`), `segment.py` (anime-seg character mask), `skin_hints.py` (bare-skin color hints) |
 | `main/probe.py` | Hidden `/colorize_pages` API used by the benchmark |
 | `main/config.py` | All settings from environment variables (defaults documented inline) |
 | `main/scripts/` | `deploy_space`, `ui_dev`, `benchmark`, `compare_runs`, `prepare_test_set`, `postprocess_preview` |
 
 ### Pipeline per page
 
+0. Skin hints (CPU, `colorizer/skin_hints.py`, `JobOptions.skin_hints`, on): booru_yolo finds
+   bare and covered body parts on the grayscale page (full page plus two 60 % crops); on pages
+   with a bare box, AnimeSeg's skin mask inside bare boxes and outside covered ones becomes a
+   Cobra color hint with the page's luminance and the skin chroma of the series' colored pages
+   (pool value without skin there). No GPU; models load on first use; a failure means no hint.
 1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
    references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
    below) and, if "Background variety" is on (off by default) or the archive has no colored
@@ -193,7 +198,8 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 
 - **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
   `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
-  `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles, color hints), `test_postprocess.py` (palette guard). Add or update tests with every behavior change.
+  `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles, color hints), `test_postprocess.py` (palette guard),
+  `test_skin_hints.py` (box decoding, gating, hint image; no models). Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
 - **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
@@ -309,25 +315,24 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
       men's shirts covered; Tenchou p27 torso, Michitarita p34 dark breasts, Osanazuma p31 butt
       bare. Tights (c840bd p20) stay ambiguous. Its weights have **no license** (and it is an
       Ultralytics YOLOv8, AGPL). The author agreed by email (2026-11-28) that we may use it as
-      long as this project stays MIT, and will add a license to the repo; don't ship it before
-      that license is there.
+      long as this project stays MIT, and will add a license to the repo. The owner decided to
+      ship it (and AnimeSeg) before that and handles licensing; if an author objects, the owner
+      stops using it.
     - Gated hints, tested on the GPU (2026-11-28, 10 pages that got a hint; Shinkansen and the
       bra page get none, so they can't change). Hint = skin mask inside bare boxes (score ≥ 0.3),
       outside covered boxes, eroded, colored with the cover's skin chroma. No GPU change.
       - Variant A, AnimeSeg skin as the mask: fixed three bad pages (Tenchou p27 white torso,
         Kaa-san 4200ca p5 white body, Osanazuma c840bd p20 legs purple → skin; those legs are
         bare, not tights) with nothing clearly worse. But AnimeSeg's weights have no license
-        either (HF, GitHub and PyPI), so it needs the same permission.
+        either (HF, GitHub and PyPI); the owner informed its author and decided to use it.
       - Variant B, our Apache-2.0 anime-seg character mask instead (plus luma > 70 to skip black
         hair): the same three fixes, but the rectangles leak onto clothes and props (c840bd p37
         blouse went pinkish, 0ca442 p13 cyan sheets lost) and Hitodzuma p33 skin went more
         olive. It finds no character on the dark Michitarita p34.
       - Neither changed the dark screentone skin (p34) or the olive K-Ten faces (faces are never
         hinted).
-      - Before shipping: a license for every model involved; a hint color that doesn't need
-        AnimeSeg on the cover (for example the skin pool's chroma, Cb −16, Cr 12); CPU cost
-        (booru_yolo ~1.5 s per view on the Space; AnimeSeg ~11 s/page on 2 vCPU, anime-seg
-        ~1 s); retest on all 15 pages.
+      - Shipped as variant A (2026-11-28, `colorizer/skin_hints.py`). Lab CPU cost: booru_yolo
+        ~1.5 s per view, AnimeSeg ~11 s per page on 2 vCPU (only pages with a bare box).
     - NudeNet (`deepghs/nudenet_onnx`, Apache-2.0, photo-trained) missed Tenchou p27, the butt
       and the dress. Not good enough.
     - Also looked at: See-through (shitagaki-lab; anime body-part parser, clothing classes but no
@@ -362,8 +367,8 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 
 - Hair drift: dark hair with blond streaks taken from another character on the cover (Gitei).
   Reference tiles didn't fix it.
-- Skin: white bare skin in close-ups, olive tint on some K-Ten faces, very dark screentone skin. Gated color hints fix the white skin; they wait on the booru_yolo license (promised) and an AnimeSeg license or a cleaner variant B
-  (see Quality decisions).
+- Skin: olive tint on some K-Ten faces, very dark screentone skin (see Quality decisions).
+  Skin hints (shipped) fixed the white bare skin in close-ups.
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
   `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
   PR.

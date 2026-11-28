@@ -172,6 +172,7 @@ class HandoffRequest:
     params: ColorizeParams
     library_sets: tuple[str, ...]
     skin: list[Image.Image] = field(default_factory=list)
+    hints: list[Image.Image | None] | None = None  # per page, RGBA color hints (`base.hint_inputs`)
     created: float = field(default_factory=time.time)
     result: tuple | None = None
     error: BaseException | None = None
@@ -213,7 +214,13 @@ class Handoff:
             raise KeyError("Unknown or already used handoff id")
         try:
             request.result = run_batch(
-                request.pages, request.references, request.params, request.library_sets, request.chain, request.skin
+                request.pages,
+                request.references,
+                request.params,
+                request.library_sets,
+                request.chain,
+                request.skin,
+                request.hints,
             )
             return {"pages": len(request.pages), "gpu_function_seconds": request.result[1]["gpu_function_seconds"]}
         except BaseException as exc:

@@ -42,8 +42,10 @@ class FakeGpu:
         self.fail_times = fail_times
         self.quota_error = quota_error
 
-    def colorize(self, pages, references, chain, options, skin=()):
-        self.calls.append({"pages": len(pages), "refs": len(references), "chain": len(chain), "skin": len(skin)})
+    def colorize(self, pages, references, chain, options, skin=(), hints=None):
+        self.calls.append(
+            {"pages": len(pages), "refs": len(references), "chain": len(chain), "skin": len(skin), "hints": hints}
+        )
         if self.quota_error:
             raise RuntimeError(self.quota_error)
         if self.fail_times:
@@ -264,10 +266,10 @@ class PausingGpu(FakeGpu):
         super().__init__()
         self.store, self.job_id = store, job_id
 
-    def colorize(self, pages, references, chain, options, skin=()):
+    def colorize(self, pages, references, chain, options, skin=(), hints=None):
         if not self.calls:
             self.store.cancel(self.job_id)
-        return super().colorize(pages, references, chain, options, skin)
+        return super().colorize(pages, references, chain, options, skin, hints)
 
 
 def test_pause_download_so_far_then_resume(env):
@@ -446,3 +448,43 @@ def test_palette_guard_failure_keeps_the_page(env):
     run_all(store, FakeGpu(), tmp, character_mask=lambda im: 1 / 0)
     job = store.get(job.id)
     assert job.status == "done" and not job.failed_pages
+
+
+class FakeHinter:
+    """Hints every other page; records the chroma it was given."""
+
+    def __init__(self, fail=False):
+        self.chromas, self.pages, self.fail = [], 0, fail
+
+    def chroma(self, references):
+        self.chromas.append(len(references))
+        return (-10.0, 15.0)
+
+    def hint(self, page, chroma):
+        self.pages += 1
+        if self.fail:
+            return None  # the real hinter swallows its errors
+        return Image.new("RGBA", page.size, (200, 150, 120, 255)) if self.pages % 2 else None
+
+
+def test_skin_hints_reach_the_gpu(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=4), NAME, JobOptions())
+    gpu, hinter = FakeGpu(), FakeHinter()
+    run_all(store, gpu, tmp, skin_hinter=hinter)
+    assert store.get(job.id).status == "done"
+    assert hinter.chromas == [1] and hinter.pages == 4  # chroma once per job (from the cover), a hint per page
+    hints = [h for call in gpu.calls for h in call["hints"]]
+    assert [h is not None for h in hints] == [True, False, True, False]
+
+
+def test_skin_hints_off_or_empty_send_none(env):
+    storage, store, tmp = env
+    store.create(make_archive(tmp / "upload.zip", n_gray=4), NAME, JobOptions(skin_hints=False))
+    gpu, hinter = FakeGpu(), FakeHinter()
+    run_all(store, gpu, tmp, skin_hinter=hinter)
+    assert hinter.pages == 0 and all(c["hints"] is None for c in gpu.calls)
+    store.create(make_archive(tmp / "upload2.zip", n_gray=4), NAME, JobOptions())
+    gpu = FakeGpu()
+    run_all(store, gpu, tmp, skin_hinter=FakeHinter(fail=True))
+    assert gpu.calls and all(c["hints"] is None for c in gpu.calls)  # no page hinted: no hint list at all
