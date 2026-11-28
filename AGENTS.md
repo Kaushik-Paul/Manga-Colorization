@@ -93,8 +93,10 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 ### Pipeline per page
 
 1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
-   references are the archive's colored pages (top-k 2) and, if "Background variety" is on, the
-   generic scene library (top-k 2).
+   references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
+   below) and, if "Background variety" is on, the generic scene library (top-k 1 with skin
+   references, 2 without). Each pool picks its own patches per page quadrant, so one pool can't
+   crowd out another, and a page always gets 4 patches per quadrant (the GPU cost).
 2. `_detail` merge (CPU): line art, text and screentone come from the original at full
    resolution; only chroma and blurred shading come from the model.
 3. The `subtle` color preset (mean chroma +45 %, luma −3 %) is the default; `medium` is the
@@ -114,8 +116,13 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 - **GCS bucket:** `manga-colorization`.
   - us-east1, Standard class, uniform access, public access prevention.
   - Soft delete is off, because soft-deleted bytes are billed.
-  - A lifecycle rule deletes objects after 30 days; the Library tab's countdown
-    (`ui/render.py:RETENTION_DAYS`) relies on it.
+  - A lifecycle rule deletes objects under `colorization/raw/`, `jobs/` and `colored/` after 30
+    days; the Library tab's countdown (`ui/render.py:RETENTION_DAYS`) relies on it. Other keys
+    (`references/`, `usage.json`) are kept.
+  - `colorization/references/skin/`: the skin references, colored pages with natural bare skin
+    (`Worker._skin_references`, up to 8, read at each job's start). Seeded on 2026-11-28 with
+    three of our own colored pages. They come from the user's manga, so they stay in the private
+    bucket, never in the repo or the Space files. Add or replace files there to change them.
   - Service account `manga-colorization-storage@adept-fountain-349605.iam.gserviceaccount.com`
     has `roles/storage.objectAdmin` on this bucket only.
   - The Manga-Translator-OCR project's bucket (`manga-ocr-translation`) is **not** this
@@ -213,9 +220,21 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     approaches when results are substantially better.
   - Chaining (the previous pages as a reference pool): slightly steadier, but it caused a
     visible regression. It is an option, off by default.
-- **Known model limit:** dark screentone skin is often colored blue, because Cobra reads it as
-  clothing. Neither the library nor chaining fixes it. A single colored cover is a thin
-  reference set; more colored reference pages would help most.
+- **Skin references (2026-11-28):** with a cover of clothed characters as the only colored page,
+  bare skin came out white (from a white sweater) or green (from an apron), nipples included, and
+  colors changed between the upper and lower body. Findings on 4 archives (19 pages):
+  - Not caused by 16 pages per GPU call: each page is seeded and processed on its own, and the
+    same archive at 4 and at 16 pages per call gave byte-identical pages.
+  - Retrieval settings don't help: library off, or series top-k 4, changed almost nothing.
+  - One colored manga page with natural skin, in its own pool at top-k 1, fixed most of it and
+    kept the cover's colors (hair, clothes). In the series pool instead it displaced cover
+    patches (hair went brown, a white sweater cream).
+  - Generated skin images (FLUX.2 klein: swimwear, shirtless; also skin-dense crops and a
+    manga-styled version) did nothing. CLIP similarity 0.55–0.66 vs 0.71–0.79 for a manga page;
+    Cobra only takes colors from references drawn like the page.
+- **Known model limit:** dark screentone skin is often colored blue or gray, because Cobra reads
+  it as clothing. The library, chaining and skin references don't fix it. A single colored
+  cover is a thin reference set; more colored reference pages would help most.
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own

@@ -44,6 +44,8 @@ log = logging.getLogger(__name__)
 ARCHIVE_EXTS = {".zip", ".cbz"}
 COLOR_PAGE_THRESHOLD = 0.02  # share of clearly colored pixels (main/references.py)
 MAX_SERIES_REFERENCES = 8  # colored pages used as references (more costs embedding time)
+MAX_SKIN_REFERENCES = 8  # skin reference pages read from storage (embedded once per Space start)
+SKIN_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 CHAIN_PAGES = 4  # with `chain` on: the last finished pages before a call (what the chain tests measured)
 DOWNLOAD_URL_TTL = timedelta(hours=12)
 
@@ -124,7 +126,12 @@ class GpuResult:
 
 class GpuClient(Protocol):
     def colorize(
-        self, pages: list[Image.Image], references: list[Image.Image], chain: list[Image.Image], options: JobOptions
+        self,
+        pages: list[Image.Image],
+        references: list[Image.Image],
+        chain: list[Image.Image],
+        options: JobOptions,
+        skin: list[Image.Image] = (),
     ) -> GpuResult: ...
 
 
@@ -559,6 +566,7 @@ class Worker:
             job_id, total_pages=len(pages), color_pages=len(color), to_color=len(gray), chunks_total=len(chunks)
         )
         references = [by_index[i].open().convert("RGB") for i in pick_references(color)]
+        skin = self._skin_references()
         finished_pages = len(finished)
         job = store.update(
             job_id,
@@ -579,7 +587,7 @@ class Worker:
                     raise QuotaExceeded("Daily GPU budget reached", wait, reserve=True)
             chain = self._chain_for(job, gray, chunk[0]) if job.options.chain else []
             entries = [by_index[i] for i in chunk]
-            outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain)
+            outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain, skin)
             self._save_chunk(job, chunk[0], entries, outputs, taken)
             failed += chunk_failed
             finished_pages += len(chunk)
@@ -678,8 +686,29 @@ class Worker:
                 chain.append(Image.open(path).convert("RGB"))
         return chain
 
+    def _skin_references(self) -> list[Image.Image]:
+        """Skin reference pages from storage (`Layout.skin_references`), in name order. One listing
+        per job; an unreadable file is skipped, and none at all just turns the skin pool off."""
+        storage, prefix = self.store.storage, self.store.layout.skin_references()
+        keys = sorted(k for k in storage.list(prefix) if PurePosixPath(k).suffix.lower() in SKIN_EXTS)
+        images = []
+        for key in keys[:MAX_SKIN_REFERENCES]:
+            data = storage.read_bytes(key)
+            if not data:
+                continue
+            try:
+                images.append(Image.open(io.BytesIO(data)).convert("RGB"))
+            except Exception as exc:  # a bad file must not stop the job
+                log.warning("Skipping skin reference %s: %s", key, exc)
+        return images
+
     def _colorize_chunk(
-        self, job: Job, entries: list[PageEntry], references: list[Image.Image], chain: list[Image.Image]
+        self,
+        job: Job,
+        entries: list[PageEntry],
+        references: list[Image.Image],
+        chain: list[Image.Image],
+        skin: list[Image.Image] = (),
     ) -> tuple[list[Image.Image], float, list[str]]:
         """Returns final pages (source line art + model color), GPU seconds, failed entry names.
         Retries transient errors; after that, pages are kept uncolored rather than dropped."""
@@ -689,7 +718,9 @@ class Worker:
         for attempt in range(3):
             self._check_cancel(job.id)
             try:
-                result = self.gpu.colorize([s.convert("RGB") for s in sources], references, chain, job.options)
+                result = self.gpu.colorize(
+                    [s.convert("RGB") for s in sources], references, chain, job.options, skin=skin
+                )
             except Exception as exc:  # classify: quota waits, everything else retried
                 wait = quota_retry_after(str(exc))
                 if wait is not None:

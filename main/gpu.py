@@ -47,6 +47,10 @@ DEFAULT_LIBRARY_TOP_K = 2
 # Guided SR only sharpens the raw output; `_detail` (the product output) takes line art from the source
 # page, and skipping SR changed it by PSNR 41-45 dB (not visible) while cutting GPU time per page ~30%.
 DEFAULT_SUPER_RESOLUTION = False
+# One patch per quadrant from the skin references (colored pages with natural bare skin, which `Worker`
+# loads from storage). When the only colored page is a cover of clothed characters, bare skin otherwise
+# comes out white or takes the clothes' color (white sweater, green apron). Tested 2026-11-28.
+DEFAULT_SKIN_TOP_K = 1
 SERIES_SAFE_SETS = ("scenes",)  # with series refs, never let generic characters steer character colors
 
 
@@ -57,10 +61,13 @@ def default_library_sets(has_references: bool) -> tuple[str, ...]:
     return tuple(LIBRARY)
 
 
-def _gpu_duration(pages, references, params, library_sets=(), library_embs=None, chain_references=(), ref_embs=None):
+def _gpu_duration(
+    pages, references, params, library_sets=(), library_embs=None, chain_references=(), ref_embs=None,
+    skin_references=(),
+):
     estimate = (
         settings.gpu_base_seconds
-        + (len(references) + len(chain_references)) * settings.gpu_seconds_per_reference
+        + (len(references) + len(chain_references) + len(skin_references)) * settings.gpu_seconds_per_reference
         + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
     )
     if params.background_pass:
@@ -80,6 +87,7 @@ def _colorize_on_gpu(
     library_embs: dict | None = None,
     chain_references: list[Image.Image] = (),
     ref_embs: dict | None = None,
+    skin_references: list[Image.Image] = (),
 ):
     """Only CUDA work happens here. Inputs/outputs are PIL images and plain dicts
     (picklable, CPU-side) so nothing CUDA crosses the ZeroGPU process boundary."""
@@ -106,6 +114,7 @@ def _colorize_on_gpu(
         library_emb=library_emb,
         chain_references=list(chain_references),
         embedding_cache=ref_cache,
+        skin_references=list(skin_references),
     )
     new_ref_embs = {k: v for k, v in ref_cache.items() if k not in (ref_embs or {})}
     gpu_info = {
@@ -124,6 +133,7 @@ def run_batch(
     params: ColorizeParams,
     library_sets: tuple[str, ...],
     chain_references: list[Image.Image] = (),
+    skin_references: list[Image.Image] = (),
 ):
     """Call the GPU function with this process's caches and keep what it computed.
     Must run inside a Gradio request (ZeroGPU bills that request's user).
@@ -132,7 +142,8 @@ def run_batch(
         library_embs = {name: LIBRARY_EMB[name] for name in library_sets if name in LIBRARY_EMB}
         ref_embs = dict(REFERENCE_EMB)
     results, gpu_info, new_embs, new_ref_embs = _colorize_on_gpu(
-        pages, references, params, library_sets, library_embs, list(chain_references), ref_embs
+        pages, references, params, library_sets, library_embs, list(chain_references), ref_embs,
+        list(skin_references),
     )
     with _CACHE_LOCK:
         LIBRARY_EMB.update(new_embs)
@@ -152,6 +163,7 @@ class HandoffRequest:
     chain: list[Image.Image]
     params: ColorizeParams
     library_sets: tuple[str, ...]
+    skin: list[Image.Image] = field(default_factory=list)
     created: float = field(default_factory=time.time)
     result: tuple | None = None
     error: BaseException | None = None
@@ -193,7 +205,7 @@ class Handoff:
             raise KeyError("Unknown or already used handoff id")
         try:
             request.result = run_batch(
-                request.pages, request.references, request.params, request.library_sets, request.chain
+                request.pages, request.references, request.params, request.library_sets, request.chain, request.skin
             )
             return {"pages": len(request.pages), "gpu_function_seconds": request.result[1]["gpu_function_seconds"]}
         except BaseException as exc:
@@ -206,15 +218,20 @@ class Handoff:
 HANDOFF = Handoff()
 
 
-def job_params(options, has_references: bool) -> tuple[ColorizeParams, tuple[str, ...]]:
-    """Product defaults for an archive job (`main.jobs.JobOptions`)."""
+def job_params(options, has_references: bool, has_skin: bool = False) -> tuple[ColorizeParams, tuple[str, ...]]:
+    """Product defaults for an archive job (`main.jobs.JobOptions`).
+
+    With skin references, their patch takes one of the library's slots, so a page gets as many
+    reference patches (and costs as much GPU) as without them: 2 series + 1 skin + 1 library."""
     use_library = options.background_variety or not has_references  # no refs: the library is the palette
+    skin_top_k = DEFAULT_SKIN_TOP_K if has_skin else 0
     params = ColorizeParams(
         style=options.style,
         steps=options.steps,
         top_k=DEFAULT_TOP_K,
-        library_top_k=DEFAULT_LIBRARY_TOP_K if use_library else 0,
+        library_top_k=max(1, DEFAULT_LIBRARY_TOP_K - skin_top_k) if use_library else 0,
         chain_top_k=1,
+        skin_top_k=skin_top_k,
         super_resolution=DEFAULT_SUPER_RESOLUTION,
     )
     return params, default_library_sets(has_references) if use_library else ()

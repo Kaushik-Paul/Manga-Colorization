@@ -85,6 +85,8 @@ def main() -> None:
         help="send the previous chunk's colorized pages as a separate chain pool (what the app does)",
     )
     parser.add_argument("--chain-top-k", type=int, default=1, help="chain refs per quadrant")
+    parser.add_argument("--skin", nargs="*", type=Path, default=[], help="skin reference files or folders")
+    parser.add_argument("--skin-top-k", type=int, default=1, help="skin refs per quadrant (with --skin)")
     parser.add_argument("--no-detail", action="store_true", help="skip the original-detail variant")
     parser.add_argument("--color-preset", default="subtle", help="CPU color boost on the Space: off/subtle/medium")
     parser.add_argument("--library-top-k", type=int, default=2, help="extra refs per quadrant from the color library")
@@ -105,6 +107,7 @@ def main() -> None:
 
     pages = collect_images(args.pages)[: args.limit]
     refs = collect_images(args.refs)
+    skin = collect_images(args.skin)
     if args.library_sets is None:
         args.library_sets = ["scenes"] if refs else ["scenes", "people"]
     if not pages or not (refs or (args.library_top_k and args.library_sets)):
@@ -144,6 +147,8 @@ def main() -> None:
                 args.super_resolution,
                 [handle_file(str(r)) for r in chain_refs],
                 args.chain_top_k,
+                [handle_file(str(s)) for s in skin],
+                args.skin_top_k,
                 api_key,
                 api_name="/colorize_pages",
             )
@@ -156,6 +161,7 @@ def main() -> None:
         report["chunk"] = i
         report["reference_count_sent"] = len(refs)
         report["chain_count_sent"] = len(chain_refs)
+        report["skin_count_sent"] = len(skin)
         next_chain: list[Path] = []
         calls.append(report)
 

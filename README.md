@@ -45,8 +45,10 @@ browser ──upload──▶ Space (Gradio, CPU) ──raw archive──▶ GCS
 browser ◀── signed download link (exact file name) ──────────┘
 ```
 
-Per page the model colors a 704×928-class version guided by the colored references (plus a
-generic scene library for background variety). The final page then takes line art, text and
+Per page the model colors a 704×928-class version guided by the colored references, a few
+skin references (colored pages with natural bare skin, kept privately in the bucket under
+`colorization/references/skin/`, so bare skin isn't painted in the colors of a cover's clothes)
+and a generic scene library for background variety. The final page then takes line art, text and
 screentone from the original at full resolution and only color from the model.
 
 ## GPU quota
@@ -69,7 +71,9 @@ back to a rolling 24 h budget of its own measured use.
 | `GCP_BUCKET_NAME` | This project's own bucket; everything lives under `colorization/` |
 
 The bucket is `us-east1`, Standard class (free-tier region), with a lifecycle rule that deletes
-objects 30 days after upload and soft delete turned off (soft-deleted bytes are billed).
+uploads, job files and colored archives (`colorization/raw/`, `jobs/`, `colored/`) 30 days after
+upload, and soft delete turned off (soft-deleted bytes are billed). The skin references under
+`colorization/references/skin/` are kept; add or replace image files there to change them.
 
 Optional variables (defaults in `main/config.py`): `GPU_QUOTA_RESERVE_MINUTES` (3),
 `DAILY_GPU_BUDGET_MINUTES` (36, fallback only),
