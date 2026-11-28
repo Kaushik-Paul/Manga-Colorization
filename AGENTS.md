@@ -26,13 +26,16 @@ pages a day.
 1. **Never run models locally.** No inference, no model loading, no multi-GB weight downloads
    on the developer's laptop (15 GB RAM, no GPU). It has OOM-crashed before. Local work is
    CPU-only and light: PIL/numpy, zipping, tests, the fake-GPU UI, calling the Space. All model
-   testing happens on the Space.
+   testing happens on the Space. If something local might use more than ~1–2 GB RAM, don't run
+   it; ask first. To try another model (for example a CPU detector), use a private scratch Space
+   (free CPU hardware) behind a random key passed as a Space secret, and delete it when done.
 2. **Zero spend.** The only allowed costs are HF PRO (40 ZeroGPU min/day) and the GCS
    always-free tier (5 GB in a US region, about 5k class A ops a month).
    - Past the daily quota, ZeroGPU bills prepaid credits. Never let that happen.
    - Before spending GPU on a test, check the real quota (see GPU quota below) and say how much
      the test will use.
    - Use no paid hardware, paid storage, paid APIs or other clouds.
+   - Give resources plain, readable names (no project-id suffixes).
 3. **Open a PR and merge it to `master` as soon as each change is done, not one big PR at the
    end.** The owner prefers many small PRs to a few large ones.
    - A task with several parts (for example a list of fixes) becomes several PRs, each merged
@@ -60,6 +63,17 @@ pages a day.
    only separators and control characters.
 7. **Code layout:** application code goes under `main/`. Dev files (README, pyproject,
    `.env.example`, these docs) stay at the root. Don't create a `src/` layout.
+8. **Colorization is autonomous.** The owner uploads many archives a day and won't curate each
+   one, so don't build features that need input per archive (picking reference pages, recolor
+   with picks). One-time global setup, such as the bucket's skin references, is fine.
+9. **Quality changes: test first, ship only what helps.**
+   - A change that doesn't affect GPU time per page may ship for a small gain, as long as
+     nothing gets worse.
+   - A change that costs GPU time ships only for a substantial gain.
+   - Test on pages that actually look bad (scan colored archives for the worst pages), not on
+     pages that are already good.
+
+The GitHub repo is `Kaushik-Paul/Manga-Colorization` (private), default branch `master`.
 
 ## Architecture
 
@@ -109,7 +123,8 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    resolution; only chroma and blurred shading come from the model.
 4. The `subtle` color preset (mean chroma +45 %, luma −3 %) is the default; `medium` is the
    ceiling.
-5. Output encoding (`jobs.encode_page`):
+5. Output encoding (`jobs.encode_page`). The owner wants output about the size of the input,
+   without visible quality loss:
    - PNG pages become JPEG q95 4:2:0 under the same stem (`12.png` → `12.jpg`), stepping down to
      q89 while a page is larger than its source.
    - JPEG and WebP pages keep their format.
@@ -133,18 +148,25 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
     from our colored Tomo Mama DeliHeal p29, p33) were added the same day. They come from the
     user's manga, so they stay in the private bucket, never in the repo or the Space files. Add or
     replace files there to change them, and test first: a page can shift other colors (see
-    Quality decisions).
+    Quality decisions). Always A/B a new one on Shinkansen (job 432f8b) p22 and p24, where the
+    rejected Tamagou pages turned the woman's black hair navy.
   - Service account `manga-colorization-storage@adept-fountain-349605.iam.gserviceaccount.com`
     has `roles/storage.objectAdmin` on this bucket only.
   - The Manga-Translator-OCR project's bucket (`manga-ocr-translation`) is **not** this
-    project's. Don't use it.
+    project's. Don't use it. The free 5 GB is per billing account, so that bucket counts
+    against it too.
+  - An older service account from the OCR project, `s3-read-write-service@adept-fountain-349605`,
+    probably has project-wide storage access, this bucket included. Removing it is the owner's
+    call; don't touch it unasked.
 - **GPU quota:** the real number comes from
   `GET https://huggingface.co/api/settings/billing/usage/live` (SSE, Bearer `HF_TOKEN`), which
   returns `zeroGpu: {base: 2400, current: <seconds LEFT>, resetsAt}`.
   - The quota resets daily at `resetsAt`; it is not a rolling window.
   - The endpoint is undocumented, so `main/quota.py` falls back to the rolling `jobs.Budget`.
   - The worker keeps a 3 min reserve (`GPU_QUOTA_RESERVE_MINUTES`).
-  - The quota is shared with every other Space the owner runs.
+  - The quota is shared with every other Space the owner runs, so the app's own usage estimate
+    can be far off (it once showed 3.3 min used when billing showed 21.1). Check this endpoint
+    before GPU tests.
 - **Cost reference:**
   - Charged time per page (library on, measured as the Hub quota drop on 2026-11-27, same 16
     pages): 5.5 s at 1 page per call, 3.2–3.6 s at 4, 3.1–3.6 s at 8, 2.9 s at 16. Each call
@@ -299,6 +321,17 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   run time, so parallel calls use the same quota or more. GPU time is already 60–85 % of a
   job's wall time, and the daily quota, not the clock, limits the page count. Two calls in
   flight would also make it easy to pass the reserve and spend credits.
+
+## Open items
+
+- Hair drift: dark hair with blond streaks taken from another character on the cover (Gitei).
+  Reference tiles didn't fix it.
+- Skin: white bare skin in close-ups, olive tint on some K-Ten faces, very dark screentone skin
+  (see Quality decisions).
+- `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
+  `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
+  PR.
+- The old OCR service account (see Infrastructure) waits on the owner's decision.
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
