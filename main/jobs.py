@@ -72,6 +72,7 @@ class JobOptions:
     steps: int = 10
     style: str = "shadow"
     palette_guard: bool = True  # tone down green/cyan/blue on characters that the colored pages don't have
+    skin_hints: bool = True  # color hints on bare skin (main/colorizer/skin_hints.py; CPU only)
 
 
 @dataclass
@@ -140,7 +141,16 @@ class GpuClient(Protocol):
         chain: list[Image.Image],
         options: JobOptions,
         skin: list[Image.Image] = (),
+        hints: list[Image.Image | None] | None = None,
     ) -> GpuResult: ...
+
+
+class SkinHinter(Protocol):
+    """`main.colorizer.skin_hints.SkinHinter`: CPU models, never raises."""
+
+    def chroma(self, references: list[Image.Image]) -> tuple[float, float]: ...
+
+    def hint(self, page: Image.Image, chroma: tuple[float, float]) -> Image.Image | None: ...
 
 
 _WAIT_RE = re.compile(r"[Tt]ry again in (?:(\d+) days?, )?(\d+):(\d{2}):(\d{2})")
@@ -457,8 +467,11 @@ class Worker:
         call_base_seconds: float = 8.0,
         call_page_seconds: float = 3.0,
         character_mask: Callable[[Image.Image], np.ndarray] | None = None,
+        skin_hinter: SkinHinter | None = None,
     ) -> None:
         self.budget = budget
+        # booru_yolo + AnimeSeg on the CPU, for skin color hints; None turns them off.
+        self.skin_hinter = skin_hinter
         # anime-seg on the CPU, for the palette guard; None turns the guard off.
         self.character_mask = character_mask
         # Quota check before each call: base + pages * per-page, sized to that call (the last one is often short).
@@ -579,6 +592,8 @@ class Worker:
         references = [by_index[i].open().convert("RGB") for i in pick_references(color)]
         skin = self._skin_references()
         palette = reference_palette(references) if self.character_mask and job.options.palette_guard else None
+        hinter = self.skin_hinter if job.options.skin_hints else None
+        chroma = hinter.chroma(references) if hinter else None
         finished_pages = len(finished)
         job = store.update(
             job_id,
@@ -599,7 +614,9 @@ class Worker:
                     raise QuotaExceeded("Daily GPU budget reached", wait, reserve=True)
             chain = self._chain_for(job, gray, chunk[0]) if job.options.chain else []
             entries = [by_index[i] for i in chunk]
-            outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain, skin, palette)
+            outputs, gpu_seconds, chunk_failed = self._colorize_chunk(
+                job, entries, references, chain, skin, palette, chroma
+            )
             self._save_chunk(job, chunk[0], entries, outputs, taken)
             failed += chunk_failed
             finished_pages += len(chunk)
@@ -722,17 +739,23 @@ class Worker:
         chain: list[Image.Image],
         skin: list[Image.Image] = (),
         palette: np.ndarray | None = None,
+        chroma: tuple[float, float] | None = None,
     ) -> tuple[list[Image.Image], float, list[str]]:
         """Returns final pages (source line art + model color), GPU seconds, failed entry names.
-        Retries transient errors; after that, pages are kept uncolored rather than dropped."""
+        Retries transient errors; after that, pages are kept uncolored rather than dropped.
+        `chroma`: the job's skin chroma; with it (and a skin hinter), pages get skin hints."""
         sources = [e.open() for e in entries]
+        hints = None
+        if chroma is not None and self.skin_hinter is not None:
+            hints = [self.skin_hinter.hint(s.convert("RGB"), chroma) for s in sources]
+            hints = hints if any(h is not None for h in hints) else None
         enhance = PRESETS[job.options.color_preset]
         last_error: Exception | None = None
         for attempt in range(3):
             self._check_cancel(job.id)
             try:
                 result = self.gpu.colorize(
-                    [s.convert("RGB") for s in sources], references, chain, job.options, skin=skin
+                    [s.convert("RGB") for s in sources], references, chain, job.options, skin=skin, hints=hints
                 )
             except Exception as exc:  # classify: quota waits, everything else retried
                 wait = quota_retry_after(str(exc))
