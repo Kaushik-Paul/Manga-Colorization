@@ -378,6 +378,12 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 
 ## Open items
 
+- Quota anchor (PR #56, deployed 2026-11-28): not yet seen working. The first chance to move the
+  reset to 00:30 IST is 2026-11-30, and only if no GPU use (any of the owner's Spaces) happens
+  between the 2026-11-29 13:33 IST refill and then. Afterwards, check the Space log for
+  "Quota anchor: pinged …" (it logs the ping's quota cost) and that the billing endpoint's
+  `resetsAt` is about 2026-12-01 00:30 IST. If not, the "first use starts the 24 h clock"
+  assumption is wrong; fix the anchor or turn it off (`QUOTA_ANCHOR_TIME=off`) and record why.
 - Hair drift: dark hair with blond streaks taken from another character on the cover (Gitei).
   Reference tiles didn't fix it.
 - Skin: olive tint on some K-Ten faces, very dark screentone skin (see Quality decisions).
