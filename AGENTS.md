@@ -299,6 +299,21 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     (Tenchou p27) but colored the mistaken clothes too (Shinkansen navy dress → brown, purple
     tights → gray). Limiting hints to untoned skin moves the mistakes to white shirts. Not used;
     worth retrying only with a detector that tells skin from clothes on grayscale pages.
+  - Search for such a detector (2026-11-28): no shippable one. Tested on the same pages in a
+    scratch CPU Space (~1–6 s/page), as boxes to gate the AnimeSeg mask:
+    - `deepghs/booru_yolo` `yolov8s_aa11` (anime-trained; `bust`/`shld`/`belly`/`butt` =
+      covered, `boob`/`sideb`/`nopan`/`ass` = bare) got every case right: bra, gray dress and
+      men's shirts covered; Tenchou p27 torso, Michitarita p34 dark breasts, Osanazuma p31 butt
+      bare. Tights (c840bd p20) stay ambiguous. Its weights have **no license** (and it is an
+      Ultralytics YOLOv8, AGPL), so it can't be used. If the author adds a permissive license,
+      "AnimeSeg skin inside bare boxes, outside covered boxes" is the hint mask to try next.
+    - NudeNet (`deepghs/nudenet_onnx`, Apache-2.0, photo-trained) missed Tenchou p27, the butt
+      and the dress. Not good enough.
+    - Also looked at: See-through (shitagaki-lab; anime body-part parser, clothing classes but no
+      skin class, color single-character illustrations, needs detectron2), MangaSeg (Manga109
+      annotations, only `body`/`face`, CC BY-NC-SA), human parsers trained on photos, and
+      ColorComic (CLIP per line-art region, `"bare skin"` vs `"clothing"` prompts, no reported
+      accuracy).
   - CPU skin recolor after coloring (masks from the colored page): "yellow-olive" skin measures
     inside the hue/chroma range of good skin on other pages (Osanazuma p31 hue 155°, chroma 27 vs
     good Tenchou p31 159°, 24), so a color rule can't fix it without changing good pages; pulling
