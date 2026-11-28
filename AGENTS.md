@@ -96,15 +96,20 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
    below) and, if "Background variety" is on (off by default) or the archive has no colored
    pages, the generic scene library (top-k 1 with skin references, 2 without). Each pool picks
-   its own patches per page quadrant, so one pool can't crowd out another. The patch count per
-   quadrant sets the GPU cost: 3 by default, 4 with the library. The series pool also holds 3×3
+   its own patches per page quadrant, so one pool can't crowd out another. Patches per quadrant:
+   3 by default, 4 with the library (a 4th patch adds only ~1 % diffusion time; the library's
+   extra cost is mostly its indexing). The series pool also holds 3×3
    half-size crops of each colored page (`ColorizeParams.reference_tiles`, see below), so a page
    region can pick one character or garment instead of a whole cover.
-2. `_detail` merge (CPU): line art, text and screentone come from the original at full
+2. Palette guard (CPU, `postprocess.guard_cool_colors`, `JobOptions.palette_guard`, on): green,
+   cyan and blue on characters (anime-seg mask) far from every color of the archive's colored
+   pages (16 k-means colors) are pulled toward the nearest one. Warm hues never move. Pages
+   without such pixels skip the mask; with them it costs ~1.2 s CPU per page, no GPU.
+3. `_detail` merge (CPU): line art, text and screentone come from the original at full
    resolution; only chroma and blurred shading come from the model.
-3. The `subtle` color preset (mean chroma +45 %, luma −3 %) is the default; `medium` is the
+4. The `subtle` color preset (mean chroma +45 %, luma −3 %) is the default; `medium` is the
    ceiling.
-4. Output encoding (`jobs.encode_page`):
+5. Output encoding (`jobs.encode_page`):
    - PNG pages become JPEG q95 4:2:0 under the same stem (`12.png` → `12.jpg`), stepping down to
      q89 while a page is larger than its source.
    - JPEG and WebP pages keep their format.
@@ -160,7 +165,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 
 - **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
   `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
-  `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles). Add or update tests with every behavior change.
+  `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles), `test_postprocess.py` (palette guard). Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
 - **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
@@ -242,6 +247,19 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   nothing for the worse on 18 pages from 4 archives. Cost: ~0.1 s of CLIP indexing per tile, once
   per job (embeddings are cached). It did not fix hair drift (Gitei: dark hair with blond streaks
   taken from the blond man on the cover).
+- **Weird colors on characters (2026-11-28), tested on 38 pages (24 picked as the worst of 4 new
+  archives, plus the 14 earlier ones):**
+  - Palette guard: shipped. Green pubic hair and a cyan chest (Osanazuma 0ca442 p13, p21) became
+    neutral; the Shinkansen p22 dress moved toward the cover's navy; nothing got worse. Without
+    the character mask it also changed backgrounds (cyan bed sheets turned lavender); pulling
+    warm hues too gave nothing more. The skin references are left out of the palette: they
+    bring blues and cyans that hide the outliers.
+  - One color per line-art region (median chroma inside each enclosed area): not used. Wrong
+    colors usually fill the whole area, so averaging keeps them, and it erased cheek blush.
+  - Series top-k 3 (with tiles): not used. Same GPU time, but a trade: warmer skin on one page
+    (c840bd p37), navy hair instead of black (Shinkansen p24), cooler skin (Hitodzuma p33).
+  - Still open: yellow-olive skin (c840bd p20, p31: close to real skin in chroma, so the guard
+    can't tell), white bare skin (aab768 p27), very dark screentone skin (6bfe70 p34).
 - **Known model limit:** dark screentone skin is often colored blue or gray, because Cobra reads
   it as clothing. The library, chaining and skin references don't fix it. A single colored
   cover is a thin reference set; more colored reference pages would help most.

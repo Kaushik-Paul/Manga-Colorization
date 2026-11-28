@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import tempfile
 import time
-from functools import cache
 from pathlib import Path
 
 import gradio as gr
@@ -22,6 +21,8 @@ from main.colorizer.postprocess import (
     PRESETS,
     composite_passes,
     enhance_color,
+    guard_cool_colors,
+    reference_palette,
     restore_original_detail,
 )
 from main.config import settings
@@ -36,12 +37,11 @@ from main.gpu import (
 )
 
 
-@cache
 def _segmenter():
-    """anime-seg (CPU, ONNX), only for the experimental two-pass mode; loaded on first use."""
-    from main.colorizer.segment import CharacterSegmenter
+    """anime-seg (CPU, ONNX), shared with the worker's palette guard; loaded on first use."""
+    from main.colorizer.segment import get_segmenter
 
-    return CharacterSegmenter()
+    return get_segmenter()
 
 
 def _name_retrieved(info: dict, refs, library_sets, skin=(), tiles: bool = False) -> dict:
@@ -92,12 +92,14 @@ def colorize_pages(
     skin_files=None,
     skin_top_k=1,
     reference_tiles=True,
+    palette_guard=True,
     api_key="",
 ):
     """API: /colorize_pages. Returns (output files, JSON report string).
     `chain_files`: recently colorized pages, used as a separate low-weight reference pool.
     `skin_files`: colored pages with natural bare skin, their own pool (`skin_top_k` per quadrant).
     `reference_tiles`: also offer 3x3 half-size crops of each reference (`ColorizeParams.reference_tiles`).
+    `palette_guard`: tone down stray cool colors on characters, as the worker does (`guard_cool_colors`).
     `api_key`: `main.auth.internal_key()` (the Space is public; this endpoint spends GPU quota)."""
     if not auth.verify_internal(api_key):
         raise gr.Error("Unauthorized.")
@@ -143,6 +145,7 @@ def colorize_pages(
     )
     returned = time.time()
 
+    palette = reference_palette([r for _, r in refs]) if palette_guard else None
     out_dir = Path(tempfile.mkdtemp(prefix="colorized_"))
     files, page_reports = [], []
     for (name, src), (image, background, timings, info) in zip(pages, results, strict=True):
@@ -157,6 +160,10 @@ def colorize_pages(
             Image.fromarray((mask * 255).astype("uint8")).save(out_dir / f"{stem}_mask.png")
             files += [str(out_dir / f"{stem}_charpass.png"), str(out_dir / f"{stem}_mask.png")]
             image = composite_passes(image, background, mask)
+        if palette is not None:
+            t = time.perf_counter()
+            image, info["palette_guard_fraction"] = guard_cool_colors(image, palette, lambda im: _segmenter().mask(im))
+            timings["palette_guard_cpu"] = round(time.perf_counter() - t, 3)
         raw_path = out_dir / f"{stem}.png"
         enhance_color(image, enhance).save(raw_path)
         files.append(str(raw_path))
@@ -211,6 +218,7 @@ def register(gpu_concurrency_id: str) -> None:
         skin_files = gr.File(file_count="multiple")
         skin_top_k = gr.Number(value=1, precision=0)
         reference_tiles = gr.Checkbox(value=True)
+        palette_guard = gr.Checkbox(value=True)
         api_key = gr.Textbox()
         files = gr.File(file_count="multiple")
         report = gr.Textbox()
@@ -235,6 +243,7 @@ def register(gpu_concurrency_id: str) -> None:
             skin_files,
             skin_top_k,
             reference_tiles,
+            palette_guard,
             api_key,
         ],  # fmt: skip
         outputs=[files, report],
