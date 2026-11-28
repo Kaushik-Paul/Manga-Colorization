@@ -121,6 +121,8 @@ uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # spends GP
 
 ## Licensing
 
+- This project's own code: MIT (`LICENSE`). Third-party code and models keep their own
+  licenses, listed below.
 - Cobra code and weights: Apache-2.0. Vendored copies are in `main/vendor/` and
   `main/colorizer/cobra_utils.py`.
 - Base model PixArt-α (PixArt-alpha/PixArt-XL-2-1024-MS): CreativeML OpenRAIL++-M, which has use restrictions.
