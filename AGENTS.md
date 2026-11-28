@@ -73,7 +73,10 @@ pages a day.
    - Test on pages that actually look bad (scan colored archives for the worst pages), not on
      pages that are already good.
 
-The GitHub repo is `Kaushik-Paul/Manga-Colorization` (private), default branch `master`.
+The GitHub repo is `Kaushik-Paul/Manga-Colorization` (private), default branch `master`. The
+project's own code is MIT (`LICENSE`, since 2026-11-28; keeping it MIT is the booru_yolo author's
+condition for using that detector). Anything vendored or downloaded keeps its own license; list
+it under Licensing in `README.md`.
 
 ## Architecture
 
