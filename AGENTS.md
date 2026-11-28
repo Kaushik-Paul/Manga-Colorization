@@ -97,7 +97,9 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    below) and, if "Background variety" is on (off by default) or the archive has no colored
    pages, the generic scene library (top-k 1 with skin references, 2 without). Each pool picks
    its own patches per page quadrant, so one pool can't crowd out another. The patch count per
-   quadrant sets the GPU cost: 3 by default, 4 with the library.
+   quadrant sets the GPU cost: 3 by default, 4 with the library. The series pool also holds 3×3
+   half-size crops of each colored page (`ColorizeParams.reference_tiles`, see below), so a page
+   region can pick one character or garment instead of a whole cover.
 2. `_detail` merge (CPU): line art, text and screentone come from the original at full
    resolution; only chroma and blurred shading come from the model.
 3. The `subtle` color preset (mean chroma +45 %, luma −3 %) is the default; `medium` is the
@@ -158,7 +160,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 
 - **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
   `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
-  `test_deploy_space.py`. Add or update tests with every behavior change.
+  `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles). Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
 - **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
@@ -233,9 +235,23 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   - Generated skin images (FLUX.2 klein: swimwear, shirtless; also skin-dense crops and a
     manga-styled version) did nothing. CLIP similarity 0.55–0.66 vs 0.71–0.79 for a manga page;
     Cobra only takes colors from references drawn like the page.
+- **Reference tiles (2026-11-28):** Cobra cuts each reference into 5 large patches (full + 3/4
+  crops), so a quadrant always gets a mix of everything on the cover. Adding 3×3 half-size crops
+  of each series reference to the same pool (same top-k, so the same diffusion time) fixed a
+  dress that came out gray-green instead of the cover's navy (Shinkansen p22, p24) and changed
+  nothing for the worse on 18 pages from 4 archives. Cost: ~0.1 s of CLIP indexing per tile, once
+  per job (embeddings are cached). It did not fix hair drift (Gitei: dark hair with blond streaks
+  taken from the blond man on the cover).
 - **Known model limit:** dark screentone skin is often colored blue or gray, because Cobra reads
   it as clothing. The library, chaining and skin references don't fix it. A single colored
   cover is a thin reference set; more colored reference pages would help most.
+  - With the skin references and the library off, flat gray-toned skin mostly comes out skin-colored
+    (Hitodzuma Mansion p33 went from gray-green to peach).
+  - Brightening the page the model sees (gamma 0.7 and 0.5; the final page keeps the original's
+    luminance) was mixed: slightly warmer skin, but warmer backgrounds and some blue panels
+    turned gray. Not used.
+  - Pooling covers across volumes of a series adds little when the covers show the same outfit
+    (Tenchou 1 and 2); not built.
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own

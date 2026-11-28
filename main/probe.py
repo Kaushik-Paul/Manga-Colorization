@@ -16,7 +16,7 @@ import gradio as gr
 from PIL import Image
 
 from main import auth
-from main.colorizer.base import ColorizeParams
+from main.colorizer.base import TILE_GRID, ColorizeParams
 from main.colorizer.postprocess import (
     DEFAULT_PRESET,
     PRESETS,
@@ -44,11 +44,15 @@ def _segmenter():
     return CharacterSegmenter()
 
 
-def _name_retrieved(info: dict, refs, library_sets, skin=()) -> dict:
-    """Replace retrieved patch indices with readable source names (5 patches per image)."""
+def _name_retrieved(info: dict, refs, library_sets, skin=(), tiles: bool = False) -> dict:
+    """Replace retrieved patch indices with readable source names (5 patches per image).
+    With `tiles`, the series pool continues with each reference's tiles (`name~t<row><col>`)."""
     library = [img for name in library_sets for img in LIBRARY[name]]
+    series = [name for name, _ in refs]
+    if tiles:
+        series += [f"{name}~t{r}{c}" for name in list(series) for r in range(TILE_GRID) for c in range(TILE_GRID)]
     sources = {
-        "retrieved_per_quadrant": [name for name, _ in refs],
+        "retrieved_per_quadrant": series,
         "skin_retrieved_per_quadrant": [name for name, _ in skin],
         "library_retrieved_per_quadrant": [img.info.get("library_name", "?") for img in library],
         "background_retrieved_per_quadrant": [img.info.get("library_name", "?") for img in library],
@@ -87,11 +91,13 @@ def colorize_pages(
     chain_top_k=1,
     skin_files=None,
     skin_top_k=1,
+    reference_tiles=True,
     api_key="",
 ):
     """API: /colorize_pages. Returns (output files, JSON report string).
     `chain_files`: recently colorized pages, used as a separate low-weight reference pool.
     `skin_files`: colored pages with natural bare skin, their own pool (`skin_top_k` per quadrant).
+    `reference_tiles`: also offer 3x3 half-size crops of each reference (`ColorizeParams.reference_tiles`).
     `api_key`: `main.auth.internal_key()` (the Space is public; this endpoint spends GPU quota)."""
     if not auth.verify_internal(api_key):
         raise gr.Error("Unauthorized.")
@@ -129,6 +135,7 @@ def colorize_pages(
         super_resolution=bool(super_resolution),
         chain_top_k=int(chain_top_k),
         skin_top_k=int(skin_top_k),
+        reference_tiles=bool(reference_tiles),
     )
     requested = time.time()
     results, gpu_info, cached = run_batch(
@@ -157,7 +164,8 @@ def colorize_pages(
             detail_path = out_dir / f"{stem}_detail.png"
             restore_original_detail(src, image, enhance).save(detail_path)
             files.append(str(detail_path))
-        page_reports.append({"page": name, "timings": timings, **_name_retrieved(info, refs, library_sets, skin)})
+        named = _name_retrieved(info, refs, library_sets, skin, params.reference_tiles)
+        page_reports.append({"page": name, "timings": timings, **named})
 
     report = {
         "backend": BACKEND.describe(),
@@ -202,6 +210,7 @@ def register(gpu_concurrency_id: str) -> None:
         chain_top_k = gr.Number(value=1, precision=0)
         skin_files = gr.File(file_count="multiple")
         skin_top_k = gr.Number(value=1, precision=0)
+        reference_tiles = gr.Checkbox(value=True)
         api_key = gr.Textbox()
         files = gr.File(file_count="multiple")
         report = gr.Textbox()
@@ -225,6 +234,7 @@ def register(gpu_concurrency_id: str) -> None:
             chain_top_k,
             skin_files,
             skin_top_k,
+            reference_tiles,
             api_key,
         ],  # fmt: skip
         outputs=[files, report],

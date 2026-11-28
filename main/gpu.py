@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import spaces  # before anything that imports torch (third-party block, ahead of main.*)
 from PIL import Image
 
-from main.colorizer.base import ColorizeParams
+from main.colorizer.base import TILE_GRID, ColorizeParams
 from main.colorizer.cobra import CobraColorizer
 from main.colorizer.library import load_library
 from main.config import settings
@@ -51,6 +51,9 @@ DEFAULT_SUPER_RESOLUTION = False
 # loads from storage). When the only colored page is a cover of clothed characters, bare skin otherwise
 # comes out white or takes the clothes' color (white sweater, green apron). Tested 2026-11-28.
 DEFAULT_SKIN_TOP_K = 1
+# CLIP indexing per reference tile (`ColorizeParams.reference_tiles`), measured 2026-11-28: 27 tiles
+# added ~3 s to the first call of a job; later calls reuse the cached embeddings.
+TILE_SECONDS = 0.1
 SERIES_SAFE_SETS = ("scenes",)  # with series refs, never let generic characters steer character colors
 
 
@@ -65,9 +68,11 @@ def _gpu_duration(
     pages, references, params, library_sets=(), library_embs=None, chain_references=(), ref_embs=None,
     skin_references=(),
 ):
+    tiles = len(references) * TILE_GRID**2 if params.reference_tiles else 0
     estimate = (
         settings.gpu_base_seconds
         + (len(references) + len(chain_references) + len(skin_references)) * settings.gpu_seconds_per_reference
+        + tiles * TILE_SECONDS
         + len(pages) * settings.gpu_seconds_per_page_10_steps * params.steps / 10
     )
     if params.background_pass:
