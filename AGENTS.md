@@ -308,8 +308,26 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
       covered, `boob`/`sideb`/`nopan`/`ass` = bare) got every case right: bra, gray dress and
       men's shirts covered; Tenchou p27 torso, Michitarita p34 dark breasts, Osanazuma p31 butt
       bare. Tights (c840bd p20) stay ambiguous. Its weights have **no license** (and it is an
-      Ultralytics YOLOv8, AGPL), so it can't be used. If the author adds a permissive license,
-      "AnimeSeg skin inside bare boxes, outside covered boxes" is the hint mask to try next.
+      Ultralytics YOLOv8, AGPL). The author agreed by email (2026-11-28) that we may use it as
+      long as this project stays MIT, and will add a license to the repo; don't ship it before
+      that license is there.
+    - Gated hints, tested on the GPU (2026-11-28, 10 pages that got a hint; Shinkansen and the
+      bra page get none, so they can't change). Hint = skin mask inside bare boxes (score ≥ 0.3),
+      outside covered boxes, eroded, colored with the cover's skin chroma. No GPU change.
+      - Variant A, AnimeSeg skin as the mask: fixed three bad pages (Tenchou p27 white torso,
+        Kaa-san 4200ca p5 white body, Osanazuma c840bd p20 legs purple → skin; those legs are
+        bare, not tights) with nothing clearly worse. But AnimeSeg's weights have no license
+        either (HF, GitHub and PyPI), so it needs the same permission.
+      - Variant B, our Apache-2.0 anime-seg character mask instead (plus luma > 70 to skip black
+        hair): the same three fixes, but the rectangles leak onto clothes and props (c840bd p37
+        blouse went pinkish, 0ca442 p13 cyan sheets lost) and Hitodzuma p33 skin went more
+        olive. It finds no character on the dark Michitarita p34.
+      - Neither changed the dark screentone skin (p34) or the olive K-Ten faces (faces are never
+        hinted).
+      - Before shipping: a license for every model involved; a hint color that doesn't need
+        AnimeSeg on the cover (for example the skin pool's chroma, Cb −16, Cr 12); CPU cost
+        (booru_yolo ~1.5 s per view on the Space; AnimeSeg ~11 s/page on 2 vCPU, anime-seg
+        ~1 s); retest on all 15 pages.
     - NudeNet (`deepghs/nudenet_onnx`, Apache-2.0, photo-trained) missed Tenchou p27, the butt
       and the dress. Not good enough.
     - Also looked at: See-through (shitagaki-lab; anime body-part parser, clothing classes but no
@@ -344,7 +362,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 
 - Hair drift: dark hair with blond streaks taken from another character on the cover (Gitei).
   Reference tiles didn't fix it.
-- Skin: white bare skin in close-ups, olive tint on some K-Ten faces, very dark screentone skin
+- Skin: white bare skin in close-ups, olive tint on some K-Ten faces, very dark screentone skin. Gated color hints fix the white skin; they wait on the booru_yolo license (promised) and an AnimeSeg license or a cleaner variant B
   (see Quality decisions).
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
   `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
