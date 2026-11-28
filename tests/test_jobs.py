@@ -3,6 +3,7 @@
 import io
 import zipfile
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -414,3 +415,34 @@ def test_no_skin_references_is_fine(env):
     gpu = FakeGpu()
     run_all(store, gpu, tmp)
     assert gpu.calls and all(c["skin"] == 0 for c in gpu.calls)
+
+
+def _page_colors(worker, job_id):
+    pages = sorted((worker.workspace(job_id) / "pages").iterdir())
+    return [Image.open(p).convert("RGB").getpixel((5, 5)) for p in pages]
+
+
+def _mean_dist(colors, rgb):
+    return sum(sum(abs(a - b) for a, b in zip(c, rgb, strict=True)) for c in colors) / len(colors)
+
+
+def test_palette_guard_pulls_stray_blue_on_characters(env):
+    """The fake GPU paints every page blue; the cover is red, so blue on a character is pulled in."""
+    storage, store, tmp = env
+    masks = []
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=4), NAME, JobOptions())
+    worker = run_all(store, FakeGpu(), tmp, character_mask=lambda im: masks.append(1) or np.ones(im.size[::-1]))
+    assert store.get(job.id).status == "done"
+    assert len(masks) == 4
+    plain = store.create(make_archive(tmp / "upload2.zip", n_gray=4), NAME, JobOptions(palette_guard=False))
+    worker = run_all(store, FakeGpu(), tmp, character_mask=lambda im: np.ones(im.size[::-1]))
+    guarded, unguarded = _page_colors(worker, job.id), _page_colors(worker, plain.id)
+    assert _mean_dist(unguarded, (30, 90, 200)) < _mean_dist(guarded, (30, 90, 200))
+
+
+def test_palette_guard_failure_keeps_the_page(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=4), NAME, JobOptions())
+    run_all(store, FakeGpu(), tmp, character_mask=lambda im: 1 / 0)
+    job = store.get(job.id)
+    assert job.status == "done" and not job.failed_pages

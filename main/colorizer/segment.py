@@ -1,4 +1,5 @@
-"""Character mask for two-pass compositing: anime-seg (ISNet, Apache-2.0) via ONNX Runtime.
+"""Character mask: anime-seg (ISNet, Apache-2.0) via ONNX Runtime. Used by the palette guard
+(stray cool colors on characters) and the experimental two-pass mode.
 
 Runs on the Space's CPU, outside the ZeroGPU function, so it costs no GPU quota.
 It is applied to the first-pass *colored* page, which looks like the anime
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
+from functools import cache
 
 import cv2
 import numpy as np
@@ -44,3 +46,13 @@ class CharacterSegmenter:
         out = self.session.run(None, {self.input_name: canvas.transpose(2, 0, 1)[None]})[0][0, 0]
         out = out[ph // 2 : ph // 2 + h, pw // 2 : pw // 2 + w]
         return np.clip(cv2.resize(out, (w0, h0)), 0.0, 1.0)
+
+
+@cache
+def get_segmenter() -> CharacterSegmenter:
+    """One shared instance, loaded on first use (~1 s per page on CPU after that)."""
+    return CharacterSegmenter()
+
+
+def character_mask(image: Image.Image) -> np.ndarray:
+    return get_segmenter().mask(image)

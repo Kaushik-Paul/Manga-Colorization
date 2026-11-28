@@ -32,10 +32,17 @@ from datetime import timedelta
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
+import numpy as np
 from PIL import Image
 
 from main.archive import ArchiveError, PageEntry, read_pages
-from main.colorizer.postprocess import DEFAULT_PRESET, PRESETS, restore_original_detail
+from main.colorizer.postprocess import (
+    DEFAULT_PRESET,
+    PRESETS,
+    guard_cool_colors,
+    reference_palette,
+    restore_original_detail,
+)
 from main.references import color_fraction
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
@@ -64,6 +71,7 @@ class JobOptions:
     chain: bool = False  # previous call's pages as a low-weight pool (off: not clearly better, +0.4 s/page)
     steps: int = 10
     style: str = "shadow"
+    palette_guard: bool = True  # tone down green/cyan/blue on characters that the colored pages don't have
 
 
 @dataclass
@@ -448,8 +456,11 @@ class Worker:
         budget: Budget | None = None,
         call_base_seconds: float = 8.0,
         call_page_seconds: float = 3.0,
+        character_mask: Callable[[Image.Image], np.ndarray] | None = None,
     ) -> None:
         self.budget = budget
+        # anime-seg on the CPU, for the palette guard; None turns the guard off.
+        self.character_mask = character_mask
         # Quota check before each call: base + pages * per-page, sized to that call (the last one is often short).
         self.call_base_seconds = call_base_seconds
         self.call_page_seconds = call_page_seconds
@@ -567,6 +578,7 @@ class Worker:
         )
         references = [by_index[i].open().convert("RGB") for i in pick_references(color)]
         skin = self._skin_references()
+        palette = reference_palette(references) if self.character_mask and job.options.palette_guard else None
         finished_pages = len(finished)
         job = store.update(
             job_id,
@@ -587,7 +599,7 @@ class Worker:
                     raise QuotaExceeded("Daily GPU budget reached", wait, reserve=True)
             chain = self._chain_for(job, gray, chunk[0]) if job.options.chain else []
             entries = [by_index[i] for i in chunk]
-            outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain, skin)
+            outputs, gpu_seconds, chunk_failed = self._colorize_chunk(job, entries, references, chain, skin, palette)
             self._save_chunk(job, chunk[0], entries, outputs, taken)
             failed += chunk_failed
             finished_pages += len(chunk)
@@ -709,6 +721,7 @@ class Worker:
         references: list[Image.Image],
         chain: list[Image.Image],
         skin: list[Image.Image] = (),
+        palette: np.ndarray | None = None,
     ) -> tuple[list[Image.Image], float, list[str]]:
         """Returns final pages (source line art + model color), GPU seconds, failed entry names.
         Retries transient errors; after that, pages are kept uncolored rather than dropped."""
@@ -730,10 +743,20 @@ class Worker:
                 time.sleep(5 * (attempt + 1))
                 continue
             pairs = zip(sources, result.images, strict=True)
-            finals = [restore_original_detail(src, img, enhance) for src, img in pairs]
+            finals = [restore_original_detail(src, self._guard(img, palette), enhance) for src, img in pairs]
             return finals, result.gpu_seconds, []
         log.error("Job %s: giving up on pages %s: %s", job.id, [e.name for e in entries], last_error)
         return [s.convert("RGB") for s in sources], 0.0, [e.name for e in entries]
+
+    def _guard(self, image: Image.Image, palette: np.ndarray | None) -> Image.Image:
+        """Palette guard (CPU only); a failure leaves the page as the model colored it."""
+        if palette is None or self.character_mask is None:
+            return image
+        try:
+            return guard_cool_colors(image, palette, self.character_mask)[0]
+        except Exception as exc:
+            log.warning("Palette guard skipped: %s", exc)
+            return image
 
     def _save_chunk(
         self, job: Job, first: int, entries: list[PageEntry], outputs: list[Image.Image], taken: set[str]

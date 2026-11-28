@@ -90,6 +90,9 @@ def main() -> None:
     parser.add_argument(
         "--no-reference-tiles", action="store_true", help="don't offer 3x3 half-size crops of each reference"
     )
+    parser.add_argument(
+        "--no-palette-guard", action="store_true", help="keep stray green/cyan/blue on characters"
+    )
     parser.add_argument("--no-detail", action="store_true", help="skip the original-detail variant")
     parser.add_argument("--color-preset", default="subtle", help="CPU color boost on the Space: off/subtle/medium")
     parser.add_argument("--library-top-k", type=int, default=2, help="extra refs per quadrant from the color library")
@@ -153,6 +156,7 @@ def main() -> None:
                 [handle_file(str(s)) for s in skin],
                 args.skin_top_k,
                 not args.no_reference_tiles,
+                not args.no_palette_guard,
                 api_key,
                 api_name="/colorize_pages",
             )

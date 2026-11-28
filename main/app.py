@@ -36,6 +36,7 @@ import gradio as gr  # noqa: E402
 
 from main import auth, probe, ui  # noqa: E402
 from main import storage as storage_mod  # noqa: E402
+from main.colorizer.segment import character_mask  # noqa: E402
 from main.config import settings  # noqa: E402
 from main.gpu_client import DirectGpuClient, SpaceGpuClient  # noqa: E402
 from main.jobs import Budget, JobStore, Worker  # noqa: E402
@@ -71,6 +72,7 @@ WORKER = Worker(
     budget=QUOTA,
     call_base_seconds=settings.gpu_base_seconds,
     call_page_seconds=3.5,
+    character_mask=character_mask,
 )
 WORKER.start()
 SERVICES = ui.Services(STORAGE, STORE, WORKER, QUOTA, QUOTA_RESERVE_S, CALL_TIMES)
