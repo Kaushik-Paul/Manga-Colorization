@@ -3,6 +3,8 @@ name = "manga-colorization"
 version = "0.1.0"
 description = "Reference-guided manga colorization: ZIP/CBZ in, consistently colored ZIP/CBZ out, on a private Hugging Face ZeroGPU Space"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 # Local tooling only: deploy the Space, call it, benchmark it. Models never run locally.
 dependencies = [
