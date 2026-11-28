@@ -138,9 +138,9 @@ def colorize_pages(
     if skin_hints:  # after the checks above: this runs CPU models
         t = time.perf_counter()
         hinter = get_skin_hinter()
-        chroma = hinter.chroma([r for _, r in refs])
+        skin_color = hinter.skin_color([r for _, r in refs])
         hints = [
-            h if h is not None else hinter.hint(img.convert("RGB"), chroma)
+            h if h is not None else hinter.hint(img.convert("RGB"), skin_color)
             for h, (_, img) in zip(hints, pages, strict=True)
         ]
         hint_seconds = round(time.perf_counter() - t, 2)
