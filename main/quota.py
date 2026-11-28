@@ -50,14 +50,20 @@ def parse_usage(payload: dict, now: float | None = None) -> QuotaSnapshot | None
     zg = payload.get("zeroGpu")
     if not isinstance(zg, dict):
         return None
+    now = time.time() if now is None else now
     try:
         limit, left = float(zg["base"]), float(zg["current"])
-        resets = datetime.fromisoformat(str(zg["resetsAt"]).replace("Z", "+00:00")).timestamp()
+        if zg.get("resetsAt") is None and left >= limit:
+            # Nothing used since the last reset: the Hub sends `resetsAt: null` (seen 2026-11-28).
+            # The clock starts with the first use, so a full day is the latest the next reset can be.
+            resets = now + 86400
+        else:
+            resets = datetime.fromisoformat(str(zg["resetsAt"]).replace("Z", "+00:00")).timestamp()
     except (KeyError, TypeError, ValueError):
         return None
     if limit <= 0:
         return None
-    return QuotaSnapshot(limit, max(0.0, min(left, limit)), resets, time.time() if now is None else now)
+    return QuotaSnapshot(limit, max(0.0, min(left, limit)), resets, now)
 
 
 def fetch_quota(token: str, timeout: float = 10.0) -> QuotaSnapshot:
