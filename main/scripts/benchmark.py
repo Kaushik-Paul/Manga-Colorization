@@ -157,6 +157,7 @@ def main() -> None:
                 args.skin_top_k,
                 not args.no_reference_tiles,
                 not args.no_palette_guard,
+                [],  # hint_files
                 api_key,
                 api_name="/colorize_pages",
             )
