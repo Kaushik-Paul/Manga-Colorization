@@ -29,6 +29,14 @@ def test_parse_usage():
     assert parse_usage({}) is None and parse_usage({"zeroGpu": {"base": 2400}}) is None
 
 
+def test_parse_usage_untouched_day():
+    """Nothing used since the reset: `resetsAt` is null and the whole quota is left."""
+    snap = parse_usage({"zeroGpu": {"base": 2400, "current": 2400, "resetsAt": None}}, now=100.0)
+    assert snap.left_s == 2400 and snap.used_s == 0 and snap.resets_at == 100.0 + 86400
+    # Some quota used but no reset time: not understood.
+    assert parse_usage({"zeroGpu": {"base": 2400, "current": 2000, "resetsAt": None}}) is None
+
+
 def _quota(left, fetch_calls, fail=False, **kw):
     def fetch(token):
         fetch_calls.append(token)
