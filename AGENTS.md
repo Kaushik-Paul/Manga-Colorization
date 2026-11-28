@@ -129,8 +129,11 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
     (`references/`, `usage.json`) are kept.
   - `colorization/references/skin/`: the skin references, colored pages with natural bare skin
     (`Worker._skin_references`, up to 8, read at each job's start). Seeded on 2026-11-28 with
-    three of our own colored pages. They come from the user's manga, so they stay in the private
-    bucket, never in the repo or the Space files. Add or replace files there to change them.
+    three of our own colored pages (Tamagou style); two K-Ten-style pages (`skin_04`, `skin_05`,
+    from our colored Tomo Mama DeliHeal p29, p33) were added the same day. They come from the
+    user's manga, so they stay in the private bucket, never in the repo or the Space files. Add or
+    replace files there to change them, and test first: a page can shift other colors (see
+    Quality decisions).
   - Service account `manga-colorization-storage@adept-fountain-349605.iam.gserviceaccount.com`
     has `roles/storage.objectAdmin` on this bucket only.
   - The Manga-Translator-OCR project's bucket (`manga-ocr-translation`) is **not** this
@@ -165,7 +168,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 
 - **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
   `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
-  `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles), `test_postprocess.py` (palette guard). Add or update tests with every behavior change.
+  `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles, color hints), `test_postprocess.py` (palette guard). Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
 - **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
@@ -258,8 +261,28 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     colors usually fill the whole area, so averaging keeps them, and it erased cheek blush.
   - Series top-k 3 (with tiles): not used. Same GPU time, but a trade: warmer skin on one page
     (c840bd p37), navy hair instead of black (Shinkansen p24), cooler skin (Hitodzuma p33).
-  - Still open: yellow-olive skin (c840bd p20, p31: close to real skin in chroma, so the guard
-    can't tell), white bare skin (aab768 p27), very dark screentone skin (6bfe70 p34).
+  - Still open: see the next bullet.
+- **Skin color, second round (2026-11-28, 15 pages from 7 archives; no GPU change for any of it):**
+  - More skin references: two well-colored K-Ten pages fixed a yellow butt (Osanazuma c840bd
+    p31 → peach) and warmed Tenchou p35 and Michitarita p34 slightly, with nothing worse; added.
+    Two Tamagou pages (Hitodzuma p43, p55) turned the Shinkansen woman's black hair navy; not
+    added. Skin top-k 2 was worse (cyan background, brown dress).
+  - Skin detection: AnimeSeg v3 (Mask2Former, 12 classes incl. skin, face, clothes; ONNX export
+    `VioletXF/manga-character-parts-coreml/body-skin.onnx`, 468 MB, ~11 s/page on 2 vCPU, weight
+    license unstated) finds bare bodies well on grayscale pages, but also labels tight clothes
+    (gray dress, tights, bra) and white shirts as skin, at every scale. On colored pages it
+    separates clothes well, but then labels white (wrongly colored) skin as clothes.
+  - Color hints (`base.hint_inputs`, probe `hint_files`; the worker passes none): Cobra follows
+    hints strongly and they cost no GPU. Skin hints from the grayscale mask fixed white skin
+    (Tenchou p27) but colored the mistaken clothes too (Shinkansen navy dress → brown, purple
+    tights → gray). Limiting hints to untoned skin moves the mistakes to white shirts. Not used;
+    worth retrying only with a detector that tells skin from clothes on grayscale pages.
+  - CPU skin recolor after coloring (masks from the colored page): "yellow-olive" skin measures
+    inside the hue/chroma range of good skin on other pages (Osanazuma p31 hue 155°, chroma 27 vs
+    good Tenchou p31 159°, 24), so a color rule can't fix it without changing good pages; pulling
+    toward the cover's skin tone washed skin out. Not used.
+  - Still open: white bare skin in close-ups (aab768 p27), olive tint on some K-Ten faces
+    (c840bd p20), very dark screentone skin (6bfe70 p34).
 - **Known model limit:** dark screentone skin is often colored blue or gray, because Cobra reads
   it as clothing. The library, chaining and skin references don't fix it. A single colored
   cover is a thin reference set; more colored reference pages would help most.
