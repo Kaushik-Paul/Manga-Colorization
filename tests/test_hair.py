@@ -52,6 +52,21 @@ def test_fix_region_keeps_neighbors_and_props_out():
     assert H.hair_region(hair, box)[50, 120]  # ... which the color measurement does include
 
 
+def test_fix_region_takes_the_shadows_of_dark_hair_only():
+    gray = np.full((200, 200), 240, np.float32)
+    hair = np.zeros((200, 200), bool)
+    gray[20:80, 40:100] = 80  # dark gray hair ...
+    gray[60:80, 40:100] = 10  # ... with black shadows below
+    gray[20:80, 100:150] = 200  # a light-haired neighbor touching it
+    hair[20:80, 40:150] = True
+    region = H.fix_region(hair, gray, (40, 20, 100, 80, "head", 0.9))
+    assert region[30, 50] and region[70, 50]  # the hair and its shadows
+    assert not region[50, 120]
+    gray[20:80, 40:100], gray[20:80, 100:150] = 200, 10  # light hair touching black hair
+    region = H.fix_region(hair, gray, (40, 20, 100, 80, "head", 0.9))
+    assert region[30, 50] and not region[50, 120]
+
+
 def test_profile_takes_the_common_color_and_matches_by_distance():
     yellow = [(1000, -30.0, 10.0)] * 5
     black = [(1000, -2.0, 1.0)] * 5
