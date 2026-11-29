@@ -36,7 +36,9 @@ on 40 pages back to black, no other character touched; no other tested archive h
 head (dark share at most 0.55 there, 0.85 for her). On a 17-page live job the identity gate let
 other dark-haired characters through (a red-haired girl turned mauve, a brown bob blue-black):
 their own similarity to the cover head was 0.55-0.66, hers 0.71-0.88, so only heads at 0.68 or
-more skip the neighbor vote.
+more skip the neighbor vote. Dark hair's own shadows and ink (darker than the head's hair tone minus
+50) kept a red tint on her hair's edges; they are part of the region now (reddish dark hair pixels
+left on DeliHeal p21, 26, 48, 50: −45 to −76 %; no other tested archive changed visibly).
 """
 
 from __future__ import annotations
@@ -81,6 +83,7 @@ TONE_RANGE = 25  # half-width of a character's hair tone range, at least (else 1
 SKIN_TONE_GAP = 20  # hair this close to the skin's gray can't be told from it
 REGION_TONE = 50  # hair that gets fixed: within this of the head's hair gray ...
 HIGHLIGHT_TONE = 150  # ... plus enclosed pixels at least this far from it (white highlights)
+DARK_HAIR_TONE = 110  # ... and, for hair drawn darker than this, every darker hair pixel (shadows, ink)
 BLACK_LUMA = 60  # cover hair darker than this counts as black ...
 BLACK_SHARE = 0.7  # ... when this share of a cover head's hair is
 BLACK_PIXELS = 2000  # cover hair a head needs for that
@@ -177,14 +180,18 @@ def hair_tone(hair: np.ndarray, gray: np.ndarray, box: Box) -> float | None:
 
 def fix_region(hair: np.ndarray, gray: np.ndarray, box: Box) -> np.ndarray:
     """The hair that gets recolored: hair at the head's own gray (so touching hair of another
-    color and props AnimeSeg calls hair stay out), plus white highlights it encloses."""
+    color and props AnimeSeg calls hair stay out), plus white highlights it encloses. Dark hair
+    also takes its darker shadows and ink, which otherwise keep the drifted tint."""
     import cv2
 
     tone = hair_tone(hair, gray, box)
     if tone is None:
         return np.zeros(hair.shape, bool)
     lim = _near_head(hair.shape, box)
-    core = _components_touching(hair & (np.abs(gray - tone) <= REGION_TONE) & lim, box)
+    near = np.abs(gray - tone) <= REGION_TONE
+    if tone < DARK_HAIR_TONE:
+        near |= gray <= tone
+    core = _components_touching(hair & near & lim, box)
     r = max(1, int(hair.shape[1] * 0.012))
     closed = cv2.morphologyEx(core.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=r)
     outside = np.pad(1 - closed, 1, constant_values=1)  # a free border, so every outside part is reachable
