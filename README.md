@@ -56,6 +56,11 @@ screentone from the original at full resolution and only color from the model. L
 or blue on a character that none of the colored pages has (green pubic hair, a cyan chest) is
 toned down toward the nearest color of those pages; backgrounds are left alone.
 
+Before a page goes to the model, bare skin found on the grayscale page becomes a color hint
+(CPU only, `main/colorizer/skin_hints.py`), so skin isn't painted white or in a cover's clothes
+colors. On pages a tagger finds dark-skinned characters on, their skin is hinted too, also where
+the skin detector mistakes it for clothes.
+
 ## GPU quota
 
 The status bar shows the real ZeroGPU quota left today, the same number as
@@ -136,11 +141,13 @@ uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # spends GP
   `main/colorizer/cobra_utils.py`.
 - Base model PixArt-α (PixArt-alpha/PixArt-XL-2-1024-MS): CreativeML OpenRAIL++-M, which has use restrictions.
 - Character mask for the palette guard: anime-seg (skytnt/anime-seg), Apache-2.0.
-- Skin hints (`main/colorizer/skin_hints.py`), both downloaded at run time, not redistributed:
+- Skin hints (`main/colorizer/skin_hints.py`), all downloaded at run time, not redistributed:
   - booru_yolo `yolov8s_aa11` (deepghs/booru_yolo): no license file yet; used with the
     author's permission, on the condition that this project stays MIT.
   - AnimeSeg v3 (suzukimain/AnimeSeg, ONNX export VioletXF/manga-character-parts-coreml):
     no license stated; the author has been told it is used here.
+  - Head detector `head_detect_v2.0_s` (deepghs/anime_head_detection): MIT.
+  - WD SwinV2 tagger v3 (SmilingWolf/wd-swinv2-tagger-v3): Apache-2.0.
 - Color library images: generated with FLUX.2 [klein] 4B (Apache-2.0), see
   `main/colorizer/assets/library/library.json`.
 - You are responsible for the manga you process.
