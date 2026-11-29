@@ -488,3 +488,45 @@ def test_skin_hints_off_or_empty_send_none(env):
     gpu = FakeGpu()
     run_all(store, gpu, tmp, skin_hinter=FakeHinter(fail=True))
     assert gpu.calls and all(c["hints"] is None for c in gpu.calls)  # no page hinted: no hint list at all
+
+
+class FakeHairFixer:
+    """Turns the first page it gets green; records what it was given."""
+
+    def __init__(self):
+        self.calls = []
+
+    def fix(self, pages, gray, colored, references):
+        self.calls.append({"pages": list(pages), "refs": len(references), "gray_mode": gray(pages[0]).mode})
+        assert colored(pages[0]).mode == "RGB"
+        return {pages[0]: Image.new("RGB", colored(pages[0]).size, (20, 200, 40))}
+
+
+def test_hair_fix_rewrites_the_pages_it_changes(env):
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=4), NAME, JobOptions())
+    fixer = FakeHairFixer()
+    run_all(store, FakeGpu(), tmp, hair_fixer=fixer)
+    assert store.get(job.id).status == jobs.DONE
+    (call,) = fixer.calls
+    assert len(call["pages"]) == 4 and call["refs"] == 1 and call["gray_mode"] == "L"  # gray pages; cover as ref
+    out = tmp / "out.zip"
+    storage.download_file(f"colorization/colored/{job.id}/{NAME}", out)
+    with zipfile.ZipFile(out) as b:
+        pages = [Image.open(io.BytesIO(b.read(f"Chapter 1/{i}.jpg"))).convert("RGB") for i in range(2, 6)]
+    pixels = [p.getpixel((60, 80)) for p in pages]
+    assert [p[1] > p[2] for p in pixels] == [True, False, False, False]  # first page green, the rest keep the blue
+
+
+def test_hair_fix_off_or_without_colored_pages(env):
+    storage, store, tmp = env
+    store.create(make_archive(tmp / "upload.zip", n_gray=4), NAME, JobOptions(hair_fix=False))
+    fixer = FakeHairFixer()
+    run_all(store, FakeGpu(), tmp, hair_fixer=fixer)
+    assert fixer.calls == []
+    with zipfile.ZipFile(tmp / "gray.zip", "w") as zf:  # no colored page: no cover to compare with
+        for i in range(3):
+            zf.writestr(f"{i}.jpg", _jpg(100 + i))
+    job = store.create(tmp / "gray.zip", NAME, JobOptions())
+    run_all(store, FakeGpu(), tmp, hair_fixer=fixer)
+    assert store.get(job.id).status == jobs.DONE and fixer.calls == []

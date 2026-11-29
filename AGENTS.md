@@ -104,7 +104,7 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 | `main/auth.py` | Password, signed browser sessions, internal API key, login rate limit |
 | `main/archive.py` | Safe ZIP/CBZ reading (zip-bomb and path checks), natural page order |
 | `main/references.py` | Detects pages that are already colored |
-| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library, generated once with FLUX.2 [klein] 4B; prompts, seeds and model revision in `library.json`), `segment.py` (anime-seg character mask), `skin_hints.py` (bare-skin color hints) |
+| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library, generated once with FLUX.2 [klein] 4B; prompts, seeds and model revision in `library.json`), `segment.py` (anime-seg character mask), `skin_hints.py` (bare-skin color hints, tagged dark skin), `hair.py` (hair drift fix after a job) |
 | `main/probe.py` | Hidden `/colorize_pages` API used by the benchmark |
 | `main/config.py` | All settings from environment variables (defaults documented inline) |
 | `main/scripts/` | `deploy_space`, `ui_dev`, `benchmark`, `compare_runs`, `prepare_test_set`, `postprocess_preview` |
@@ -117,6 +117,9 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    a Cobra color hint. It keeps the page's luminance; its chroma follows that luminance (a ramp
    from the series' colored pages, the bucket references' ramp where they show too little skin).
    Characters whose skin is drawn dark get the flat series chroma on the body and no face hint.
+   Dark-skinned characters AnimeSeg calls clothes: on pages the WD14 tagger scores for dark skin,
+   each head crop is tagged; a dark-skinned head whose face box is mostly one tone grows a body
+   mask over that tone (line art stops it), hinted with the flat series chroma.
    No GPU; models load on first use; a failure means no hint.
 1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
    references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
@@ -135,7 +138,14 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    resolution; only chroma and blurred shading come from the model.
 4. The `subtle` color preset (mean chroma +45 %, luma −3 %) is the default; `medium` is the
    ceiling.
-5. Output encoding (`jobs.encode_page`). The owner wants output about the size of the input,
+5. Hair fix (CPU, after all pages, `colorizer/hair.py`, `JobOptions.hair_fix`, on): heads
+   (anime_head_detection) get CCIP identity features, smoothed over each head's 10 most similar
+   heads on other pages and matched to the heads on the colored pages. Per character (≥ 15
+   heads), the most common hair chroma per gray band is its profile. A head far from it, whose
+   neighbors mostly match it, gets the profile's chroma on its hair at its own drawn tone (luma
+   kept). Skipped: heads outside the character's hair tone range, hair drawn in the skin's tone.
+   Changed pages are re-encoded before packaging; checkpoints keep the uncorrected pages.
+6. Output encoding (`jobs.encode_page`). The owner wants output about the size of the input,
    without visible quality loss:
    - PNG pages become JPEG q95 4:2:0 under the same stem (`12.png` → `12.jpg`), stepping down to
      q89 while a page is larger than its source.
@@ -211,7 +221,8 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 - **Tests** live in `tests/`: `test_jobs.py` (worker, resume, encoding, library),
   `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_quota_anchor.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
   `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles, color hints), `test_postprocess.py` (palette guard),
-  `test_skin_hints.py` (box decoding, gating, hint image; no models). Add or update tests with every behavior change.
+  `test_skin_hints.py` (box decoding, gating, hint image, dark flood; no models), `test_hair.py`
+  (identity, regions, profile, recolor; no models). Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
 - **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
