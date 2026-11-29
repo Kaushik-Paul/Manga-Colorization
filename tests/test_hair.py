@@ -88,6 +88,10 @@ def test_black_haired_cover_character_overrides_a_drifted_majority():
     todo, profiles = H.plan(heads, covers, {0: np.array([5.0, 0.0], np.float32)})
     assert np.allclose(profiles[0], (5, 0))
     assert sorted(todo) == list(range(16))  # every brown head, without a neighbor vote; black ones kept
+    brown = heads[:16]
+    brown[0].feature = np.array([0.6, 0.8])  # less like the cover head: needs the vote, and no neighbor is black
+    todo, _ = H.plan(brown, covers, {0: np.array([5.0, 0.0], np.float32)})
+    assert 0 not in todo and 1 in todo
 
 
 def test_black_hair_needs_dark_unshared_cover_hair():
