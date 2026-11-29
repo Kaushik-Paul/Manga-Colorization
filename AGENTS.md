@@ -423,6 +423,26 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
       AnimeSeg non-background or the anime-seg character mask loses his body on p11 and p30 (both
       miss him on gray pages). Not used; a dark-skin fix needs a model that tells dark skin from
       clothes on grayscale pages.
+  - Tagger-gated dark skin (2026-11-29, shipped in PR #63): the WD SwinV2 v3 tagger's
+    `dark_skin`, `dark-skinned_male` and `dark-skinned_female` tags.
+    - The whole page must score ≥ 0.2 first. Only then is each head tagged (anime_head_detection,
+      ≥ 0.5) on a crop of head and body, `[cx−1.5s, cy−1.2s, cx+1.5s, cy+3.3s]`; a head is
+      dark-skinned at ≥ 0.35.
+    - On all 15 archives (all pages tagged on scratch CPU Spaces), only Netorase Apart fires. One
+      Hitodzuma de8057 p4 head is tagged dark but fails the seed gate. Michitarita p34's tanned
+      woman gets no new hint.
+    - The flood grows from the head's inner 3/4 box over ±20 of its median tone, 4-connected,
+      inside `cy−1.5s … cy+6s`, `cx ± 2.5s`. Lines darker than `min(80, tone−45)` block it (an
+      absolute 80 cut dark bodies apart). AnimeSeg hair is not excluded: it labels his bald head
+      hair.
+    - Leaks into gray panel backgrounds (p15, p19, p23) came from the wrong heads. A woman with
+      black hair next to him is also tagged dark (he is in her crop), and her box's mid-gray
+      pixels seeded the flood. Requiring ≥ 40 % of the inner box at the seed's tone stops them:
+      real dark faces measured 0.48–0.81, those heads ≤ 0.28. Cutting the flood with AnimeSeg
+      non-background was no fix: AnimeSeg calls 95 % of the useful p10 mask background.
+    - GPU A/B, then live after deploy (0.6 min for 6 pages): p13 gray → fully brown, p10's gray
+      old men and p18's red face brown, p7/p11/p17 still brown, no background leaks. Still wrong:
+      the teal body at the bottom of p10, p30 (no tagged head), and his blue hands on p15 and p18.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
@@ -447,6 +467,38 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     same way (dark with white highlights), so his hair went gray on p11, 27, 37, 69, 71 and 100,
     about one region for every two of hers fixed, and wide strands stay patchy yellow. The gray page
     can't tell the two apart; it needs to know which character it is. Not shipped.
+  - Character identity (2026-11-29, shipped in PR #66 as `colorizer/hair.py`): CCIP features of
+    each gray head, matched to the colored pages' heads, propagated over the 10 most similar heads
+    on other pages (`X = 0.2·C + 0.8·mean(X[nn])`, 20 rounds). On 288 hand-labeled Gitei heads
+    this told the woman from the brother-in-law where the gray page alone can't.
+    - Profiles from the outputs, not from the cover: per character, the KDE mode (σ 6, √pixels
+      weights) of each head's median Cb, Cr per gray band. Profiles from the night-lit Gitei cover
+      turned his good blond (p7) ash.
+    - Narrow regions must only apply the fix, never feed the profile: profiles from them lost his
+      light strands and turned him ash on p7, 13, 17, 51.
+    - Assignment needs a relative gate (within 0.1 of the character's 95th percentile): Tomo Mama
+      DeliHeal has one cover head, so every head was hers and the red-haired woman went black.
+    - Results on 5 archives:
+      - Gitei: 97 heads, the woman mostly back to black and the man gray → blond. His blond kept on
+        p11, 27, 37, 69, 71, 100. Wrong-character fixes on p6:1, 7:2, 10:6, 30:1, 97:1 (p6:1's blue
+        went blondish), and p17's blond got duller.
+      - Tomo Mama DeliHeal: all 25 fixes on the mom, p44 fixed.
+      - Shinkansen: navy streaks black.
+      - Tomo Mama Ijiri: neutral.
+      - Osanazuma: no fixes.
+    - Guards, each from a regression:
+      - At least 15 heads per character: Ijiri's blond boys paled toward a 5-head cover character.
+      - Hair tone within the character's median ± max(25, 1.5 IQR): a brown boy and a bald old man
+        went gray.
+      - Hair and skin gray within 20 means no fix: an Osanazuma p28 blushing face went gray.
+      - Fix only hair within 50 of the head's own gray plus enclosed pixels ≥ 150 away: a touching
+        brown-haired boy (Ijiri p22) and an eye mask (p23) went gray without it.
+    - CPU: 11 s/page on a 2-vCPU scratch Space (AnimeSeg, heads, CCIP per head), run once at the
+      end of a job; 1.7 s/page on the Space (live job on Tomo Mama DeliHeal, 2026-11-29: 114 heads,
+      72 assigned, 31 fixed on 23 pages, 111 s, 3.0 GPU min for the job).
+    - Live result: p44's bright red hair turned dark brown-black, and p7's red-haired woman kept her
+      red. The fix follows each character's majority color, so it can't repair hair the model gets
+      wrong on most pages (see Open items).
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own
@@ -456,19 +508,24 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 
 ## Open items
 
-- Quota anchor (PR #56, deployed 2026-11-28): not yet seen working. The first chance to move the
-  reset to 00:30 IST is 2026-11-30, and only if no GPU use (any of the owner's Spaces) happens
-  between the 2026-11-29 13:33 IST refill and then. Afterwards, check the Space log for
+- Quota anchor (PR #56, deployed 2026-11-28): not yet seen working. GPU tests ran after the
+  2026-11-29 13:33 IST refill, so 2026-11-30 is no chance; the next refill is due about
+  2026-11-30 13:35 IST, and the first chance is 2026-12-01 00:30 IST if nothing uses the GPU in
+  between. On 2026-11-29 the billing endpoint already showed `resetsAt` (refill + 24 h) soon after
+  the refill, not `null`; whether some GPU use had started that clock is unknown. Afterwards, check the Space log for
   "Quota anchor: pinged …" (it logs the ping's quota cost) and that the billing endpoint's
-  `resetsAt` is about 2026-12-01 00:30 IST. If not, the "first use starts the 24 h clock"
+  `resetsAt` is about 00:30 IST the next day. If not, the "first use starts the 24 h clock"
   assumption is wrong; fix the anchor or turn it off (`QUOTA_ANCHOR_TIME=off`) and record why.
-- Hair drift: dark hair with blond streaks taken from another character on the cover (Gitei),
-  black hair turned red (Tomo Mama p44). Tiles, head crops, the current pipeline and CPU hair guards
-  don't fix it; see Quality decisions.
-- Skin: skin hints fixed white bare skin and the olive K-Ten faces; dark-skinned characters keep
-  the flat chroma. Dark-skinned men that AnimeSeg labels as clothes (Netorase Apart p10, p13, p30)
-  still come out teal, gray or blue; NudeNet, booru_yolo and a dark-head flood didn't give a usable
-  mask (see Quality decisions).
+- Hair drift: the hair fix (PR #66) handles most of it. Left: a few heads assigned to the wrong
+  character in Gitei, and archives whose colored pages show few heads (no profile, no fix).
+- Tomo Mama DeliHeal's mom has black hair on the cover and came out black in the 2026-11-27
+  outputs. The current pipeline colors it brown on many pages (p9, p30, p55: brown before the
+  hair fix, checked with the probe), so her hair profile is now reddish brown. The cause is
+  unknown (tiles, skin references or skin/face hints came after those outputs); find it with
+  probe A/Bs on p55 before changing anything.
+- Skin: the tagged dark-skin hints (PR #63) fixed Netorase p13 and the p10/p18 heads. Left: the
+  teal body at the bottom of p10, p30 (the tagger finds no dark head), and his hands, which come
+  out blue (p15, p18); the flood starts from heads only.
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
   `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
   PR.
