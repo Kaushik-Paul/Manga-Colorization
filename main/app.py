@@ -37,6 +37,7 @@ import gradio as gr  # noqa: E402
 from main import auth, probe, ui  # noqa: E402
 from main import storage as storage_mod  # noqa: E402
 from main.colorizer.segment import character_mask  # noqa: E402
+from main.colorizer.hair import HairFixer  # noqa: E402
 from main.colorizer.skin_hints import get_skin_hinter  # noqa: E402
 from main.config import settings  # noqa: E402
 from main.gpu_client import DirectGpuClient, SpaceGpuClient  # noqa: E402
@@ -76,6 +77,7 @@ WORKER = Worker(
     call_page_seconds=3.5,
     character_mask=character_mask,
     skin_hinter=get_skin_hinter(),
+    hair_fixer=HairFixer(get_skin_hinter()),
 )
 WORKER.start()
 
