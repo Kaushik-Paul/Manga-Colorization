@@ -524,6 +524,19 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
       to the cover head was 0.55–0.66, hers 0.71–0.88 (0.667 lowest on the full run), so only heads
       at ≥ 0.68 skip the neighbor vote (`BLACK_SIMILARITY`): subset 33 fixes, none of them wrong;
       full run 59.
+  - Shadows of dark hair (2026-11-29): after the fix, her hair's edges stayed reddish. Most of it was
+    hair darker than the region's tone window (head tone ± 50, so gray < 33 for her). Hair drawn
+    darker than 110 now also takes every darker hair pixel; the profile's darkest band colors them.
+    Reddish dark hair left on DeliHeal p21, 26, 48, 50: −45 to −76 %. Fixed hair pixels: DeliHeal
+    +20 %, Gitei +5 % (no visible change, the blond man's dark ink stays neutral), the others
+    unchanged. A longer reach below the head (4 instead of 1.5 head heights) added nothing. What
+    stays: heads the detector misses (p48's face turned away) and hair AnimeSeg calls background.
+  - Gitei's remaining wrong-character fixes (2026-11-29, 288 hand-labeled heads): 8 of 90 fixes.
+    Five are the husband (not on the cover) taken for the woman; his hair is black like hers, so
+    nothing visible changes. Of three woman heads taken for the brother-in-law only p6:1 changes
+    visibly (blue bob slightly blond). Own cover similarity doesn't separate them (wrong ones at
+    0.67–0.83); an identity-margin gate (< 0.06) removes those three but also five right fixes,
+    one of them visible (p89:1 gray → blond). Not changed.
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own
@@ -541,8 +554,9 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   "Quota anchor: pinged …" (it logs the ping's quota cost) and that the billing endpoint's
   `resetsAt` is about 00:30 IST the next day. If not, the "first use starts the 24 h clock"
   assumption is wrong; fix the anchor or turn it off (`QUOTA_ANCHOR_TIME=off`) and record why.
-- Hair drift: the hair fix (PR #66) handles most of it. Left: a few heads assigned to the wrong
-  character in Gitei, and archives whose colored pages show few heads (no profile, no fix).
+- Hair drift: the hair fix (PR #66) handles most of it. Left: Gitei p6:1 (her bob slightly blond,
+  see Hair drift), archives whose colored pages show few heads (no profile, no fix), and heads the
+  detector misses.
 - Black hair drifts warm in the current pipeline (tiles, skin references and hints each add some,
   see Hair drift). The hair fix repairs it only for characters with black hair on the cover;
   black-haired characters who aren't on a cover, or whose cover hair is shared or lit (Gitei),
