@@ -13,8 +13,12 @@ can: most pages color each character right, so their colors become the reference
    character's similarities (`assign`).
 2. Profile. For every character with enough heads, the most common output chroma (Cb, Cr) of
    its hair in each gray band of the page (AnimeSeg hair touching the head box).
+   A character whose cover hair is black (mostly dark on the colored cover, in a region no other
+   cover head shares) takes the cover's color instead: Cobra often drifts black hair to brown or
+   wine red on most pages, so the majority can't be trusted there.
 3. Fix. A head whose hair is far from its character's profile while most of its similar heads
-   agree with the profile gets the profile's chroma, by the page's gray, on its hair. Luma (and
+   agree with the profile gets the profile's chroma, by the page's gray, on its hair (for a
+   black-haired cover character, every assigned head far from the cover's color). Luma (and
    so line art and shading) is kept. Only hair at the head's own drawn tone (plus enclosed
    highlights) changes, so touching hair of another character and props AnimeSeg calls hair stay.
 
@@ -24,6 +28,12 @@ back to black (p44); Shinkansen's navy streaks black. Guards came from regressio
 a minimum head count per character (blond boys paled toward a 5-head cover character), the
 character's hair tone range (a brown-haired boy and a bald old man went gray), and hair drawn in
 the skin's tone (a blushing face went gray). Any failure leaves the pages as they are.
+
+Black cover hair (2026-11-29): the current pipeline (reference tiles, skin references and hints,
+no scene library) colored the Tomo Mama mom's black hair brown or wine red on most pages, so her
+profile was brown and the fix turned her few black heads brown. With the cover's black: 60 heads
+on 40 pages back to black, no other character touched; no other tested archive has such a cover
+head (dark share at most 0.55 there, 0.85 for her).
 """
 
 from __future__ import annotations
@@ -68,6 +78,10 @@ TONE_RANGE = 25  # half-width of a character's hair tone range, at least (else 1
 SKIN_TONE_GAP = 20  # hair this close to the skin's gray can't be told from it
 REGION_TONE = 50  # hair that gets fixed: within this of the head's hair gray ...
 HIGHLIGHT_TONE = 150  # ... plus enclosed pixels at least this far from it (white highlights)
+BLACK_LUMA = 60  # cover hair darker than this counts as black ...
+BLACK_SHARE = 0.7  # ... when this share of a cover head's hair is
+BLACK_PIXELS = 2000  # cover hair a head needs for that
+BLACK_CHROMA = 6.0  # largest chroma taken from black cover hair (a blue sheen reads black, not navy)
 
 
 def ccip_crop(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -217,6 +231,20 @@ def matches(bands: list[tuple[int, float, float]], prof: np.ndarray) -> bool:
     return float(np.average(dist, weights=[bands[q][0] for q in used])) <= NEAR
 
 
+def black_hair(ycc: np.ndarray, region: np.ndarray, others: list[np.ndarray]) -> np.ndarray | None:
+    """(Cb, Cr) of a colored cover head's hair if it is black, else None. `others`: the other
+    cover heads' hair regions on the same page; hair mostly shared with one describes neither."""
+    n = int(region.sum())
+    if n < BLACK_PIXELS or any((region & o).sum() > 0.5 * n for o in others):
+        return None
+    dark = region & (ycc[..., 0] < BLACK_LUMA)
+    if dark.sum() < BLACK_SHARE * n:
+        return None
+    chroma = np.array([np.median(ycc[..., 1][dark]), np.median(ycc[..., 2][dark])], np.float32) - 128
+    size = float(np.hypot(*chroma))
+    return chroma * min(1.0, BLACK_CHROMA / size) if size > 0 else chroma
+
+
 def tone_range(tones: list[float]) -> tuple[float, float]:
     q1, med, q3 = np.percentile(tones, [25, 50, 75])
     half = max(TONE_RANGE, 1.5 * (q3 - q1))
@@ -262,9 +290,14 @@ class _Head:
     neighbors: list[int] = field(default_factory=list)
 
 
-def plan(heads: list[_Head], covers: np.ndarray) -> tuple[dict[int, list[tuple[Box, int]]], dict[int, np.ndarray]]:
+def plan(
+    heads: list[_Head], covers: np.ndarray, black: dict[int, np.ndarray] | None = None
+) -> tuple[dict[int, list[tuple[Box, int]]], dict[int, np.ndarray]]:
     """Which heads to fix, by page: (head box, character), and each character's profile.
-    Fills in `character` and `neighbors` of every head."""
+    `black`: the cover's hair chroma of black-haired cover characters (`black_hair`); their
+    profile is that color, and their heads are fixed without the neighbor vote (the neighbors
+    drift the same way). Fills in `character` and `neighbors` of every head."""
+    black = black or {}
     characters, nn, valid = assign(np.stack([h.feature for h in heads]), [h.page for h in heads], covers)
     for i, h in enumerate(heads):
         h.character = int(characters[i])
@@ -275,14 +308,18 @@ def plan(heads: list[_Head], covers: np.ndarray) -> tuple[dict[int, list[tuple[B
         tones = [h.tone for h in mine if h.tone is not None]
         if len(mine) >= MIN_HEADS and len(tones) >= MIN_HEADS:
             profiles[c] = profile([h.bands for h in mine])
+            if c in black:
+                profiles[c] = np.tile(black[c], (len(CENTERS), 1)).astype(np.float32)
             ranges[c] = tone_range(tones)
     todo: dict[int, list[tuple[Box, int]]] = {}
     for h in heads:
         c = h.character
         if c not in profiles or h.tone is None or not ranges[c][0] <= h.tone <= ranges[c][1]:
             continue
+        if matches(h.bands, profiles[c]):
+            continue
         support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
-        if support >= SUPPORT and not matches(h.bands, profiles[c]):
+        if support >= SUPPORT or c in black:
             todo.setdefault(h.page, []).append((h.box, c))
     return todo, profiles
 
@@ -318,12 +355,20 @@ class HairFixer:
     def _fix(self, pages, gray, colored, references) -> dict[int, Image.Image]:
         t = time.perf_counter()
         heads_model, segmenter, ccip = self._models()
-        covers = [
-            ccip.feature(ref.crop(tuple(int(v) for v in box[:4])))
-            for ref in references
-            for box in heads_model.detect(ref, conf=HEAD_SCORE)
-            if box[4] == "head"
-        ]
+        covers, black = [], {}
+        for ref in references:
+            rgb = ref.convert("RGB")
+            boxes = [b for b in heads_model.detect(rgb, conf=HEAD_SCORE) if b[4] == "head"]
+            if not boxes:
+                continue
+            ref_hair = segmenter.labels(rgb) == SEG_HAIR
+            ycc = np.asarray(rgb.convert("YCbCr"), np.float32)
+            regions = [hair_region(ref_hair, box) for box in boxes]
+            for i, box in enumerate(boxes):
+                chroma = black_hair(ycc, regions[i], regions[:i] + regions[i + 1 :])
+                if chroma is not None:
+                    black[len(covers)] = chroma
+                covers.append(ccip.feature(rgb.crop(tuple(int(v) for v in box[:4]))))
         if not covers:
             return {}
         heads: list[_Head] = []
@@ -353,7 +398,7 @@ class HairFixer:
         if len(heads) < 2:
             return {}
 
-        todo, profiles = plan(heads, np.stack(covers))
+        todo, profiles = plan(heads, np.stack(covers), black)
         fixed = {}
         for index, items in todo.items():
             page = gray(index)
@@ -367,9 +412,10 @@ class HairFixer:
             if fixes:
                 fixed[index] = recolor(colored(index), g, fixes)
         log.info(
-            "Hair fix: %d heads, %d assigned, %d fixed on %d pages (%.1fs)",
+            "Hair fix: %d heads, %d assigned, %d black-haired cover characters, %d fixed on %d pages (%.1fs)",
             len(heads),
             sum(h.character >= 0 for h in heads),
+            len(black),
             sum(len(v) for v in todo.values()),
             len(fixed),
             time.perf_counter() - t,
