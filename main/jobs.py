@@ -76,6 +76,7 @@ class JobOptions:
     style: str = "shadow"
     palette_guard: bool = True  # tone down green/cyan/blue on characters that the colored pages don't have
     skin_hints: bool = True  # color hints on bare skin (main/colorizer/skin_hints.py; CPU only)
+    hair_fix: bool = True  # hair back to its character's usual color after the job (main/colorizer/hair.py; CPU)
 
 
 @dataclass
@@ -154,6 +155,18 @@ class SkinHinter(Protocol):
     def skin_color(self, references: list[Image.Image]) -> SkinColor: ...
 
     def hint(self, page: Image.Image, color: SkinColor) -> Image.Image | None: ...
+
+
+class HairFixer(Protocol):
+    """`main.colorizer.hair.HairFixer`: CPU models, never raises; returns only the pages it changed."""
+
+    def fix(
+        self,
+        pages: list[int],
+        gray: Callable[[int], Image.Image],
+        colored: Callable[[int], Image.Image],
+        references: list[Image.Image],
+    ) -> dict[int, Image.Image]: ...
 
 
 _WAIT_RE = re.compile(r"[Tt]ry again in (?:(\d+) days?, )?(\d+):(\d{2}):(\d{2})")
@@ -471,10 +484,13 @@ class Worker:
         call_page_seconds: float = 3.0,
         character_mask: Callable[[Image.Image], np.ndarray] | None = None,
         skin_hinter: SkinHinter | None = None,
+        hair_fixer: HairFixer | None = None,
     ) -> None:
         self.budget = budget
         # booru_yolo + AnimeSeg on the CPU, for skin color hints; None turns them off.
         self.skin_hinter = skin_hinter
+        # Head detector + AnimeSeg + CCIP on the CPU, for the hair fix after a job; None turns it off.
+        self.hair_fixer = hair_fixer
         # anime-seg on the CPU, for the palette guard; None turns the guard off.
         self.character_mask = character_mask
         # Quota check before each call: base + pages * per-page, sized to that call (the last one is often short).
@@ -641,6 +657,9 @@ class Worker:
         self._check_cancel(job_id)
         if self.budget:
             self.budget.save()
+        if self.hair_fixer is not None and job.options.hair_fix and color:
+            store.update(job_id, message="Fixing hair colors")
+            self._fix_hair(job, gray, color, by_index, taken, set(failed))
         store.update(job_id, persist=True, status=PACKAGING, message="Building the colored archive")
         size = self._package(job, source, by_index)
         store.storage.delete_prefix(layout.chunks(job_id))
@@ -795,6 +814,31 @@ class Worker:
                 path.write_bytes(data)
                 zf.writestr(path.name, data)
         self.store.storage.write_bytes(self.store.layout.chunk(job.id, first), buf.getvalue(), "application/zip")
+
+    def _fix_hair(
+        self,
+        job: Job,
+        gray: list[int],
+        color: list[int],
+        by_index: dict[int, PageEntry],
+        taken: set[str],
+        failed: set[str],
+    ) -> None:
+        """Hair drift fix over the finished pages (CPU only). Changed pages are re-encoded in
+        place; the checkpoints keep the uncorrected pages, so a resume runs the fix again."""
+        pages = [i for i in gray if by_index[i].name not in failed and self._page_file(job, i) is not None]
+        references = [by_index[i].open().convert("RGB") for i in color[:MAX_SERIES_REFERENCES]]
+        fixed = self.hair_fixer.fix(
+            pages,
+            gray=lambda i: by_index[i].open(),
+            colored=lambda i: Image.open(self._page_file(job, i)).convert("RGB"),
+            references=references,
+        )
+        for index, image in fixed.items():
+            old = self._page_file(job, index)
+            data, ext = encode_page(image, by_index[index], taken)
+            old.unlink()
+            (old.parent / f"{index:05d}{ext}").write_bytes(data)
 
     def _package(self, job: Job, source: Path, by_index: dict[int, PageEntry]) -> int:
         """Same entries and order as the upload; grayscale pages replaced by colored ones. A page
