@@ -144,7 +144,7 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    heads), the most common hair chroma per gray band is its profile; a character whose cover hair
    is black (≥ 70 % darker than luma 60, in a region no other cover head shares) takes the cover's
    chroma instead (at most 6). A head far from the profile, whose neighbors mostly match it (not
-   needed for black cover hair), gets the profile's chroma on its hair at its own drawn tone (luma
+   needed for black cover hair when the head's own CCIP similarity to the cover head is ≥ 0.68), gets the profile's chroma on its hair at its own drawn tone (luma
    kept). Skipped: heads outside the character's hair tone range, hair drawn in the skin's tone.
    Changed pages are re-encoded before packaging; checkpoints keep the uncorrected pages.
 6. Output encoding (`jobs.encode_page`). The owner wants output about the size of the input,
@@ -518,6 +518,12 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
       (Gitei's two cover heads share one hair region; the others' dark share ≤ 0.55, hers 0.85),
       so their fixes are unchanged (Gitei 97, Ijiri 18, Osanazuma 0, Shinkansen 14). The cap of 6
       keeps a blue sheen from turning hair navy.
+    - Live (17-page DeliHeal job, 0.8 GPU min): 38 fixes on 16 pages, her hair black everywhere
+      (mean Cr 16 → 1), but on so few pages every head was assigned to her, and a red-haired
+      background girl (p8) turned mauve and a brown bob (p61) blue-black. Their own CCIP similarity
+      to the cover head was 0.55–0.66, hers 0.71–0.88 (0.667 lowest on the full run), so only heads
+      at ≥ 0.68 skip the neighbor vote (`BLACK_SIMILARITY`): subset 33 fixes, none of them wrong;
+      full run 59.
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own

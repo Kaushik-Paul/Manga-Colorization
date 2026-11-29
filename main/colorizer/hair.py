@@ -33,7 +33,10 @@ Black cover hair (2026-11-29): the current pipeline (reference tiles, skin refer
 no scene library) colored the Tomo Mama mom's black hair brown or wine red on most pages, so her
 profile was brown and the fix turned her few black heads brown. With the cover's black: 60 heads
 on 40 pages back to black, no other character touched; no other tested archive has such a cover
-head (dark share at most 0.55 there, 0.85 for her).
+head (dark share at most 0.55 there, 0.85 for her). On a 17-page live job the identity gate let
+other dark-haired characters through (a red-haired girl turned mauve, a brown bob blue-black):
+their own similarity to the cover head was 0.55-0.66, hers 0.71-0.88, so only heads at 0.68 or
+more skip the neighbor vote.
 """
 
 from __future__ import annotations
@@ -82,6 +85,7 @@ BLACK_LUMA = 60  # cover hair darker than this counts as black ...
 BLACK_SHARE = 0.7  # ... when this share of a cover head's hair is
 BLACK_PIXELS = 2000  # cover hair a head needs for that
 BLACK_CHROMA = 6.0  # largest chroma taken from black cover hair (a blue sheen reads black, not navy)
+BLACK_SIMILARITY = 0.68  # own CCIP similarity to the cover head a head needs to skip the neighbor vote
 
 
 def ccip_crop(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -295,10 +299,14 @@ def plan(
 ) -> tuple[dict[int, list[tuple[Box, int]]], dict[int, np.ndarray]]:
     """Which heads to fix, by page: (head box, character), and each character's profile.
     `black`: the cover's hair chroma of black-haired cover characters (`black_hair`); their
-    profile is that color, and their heads are fixed without the neighbor vote (the neighbors
-    drift the same way). Fills in `character` and `neighbors` of every head."""
+    profile is that color, and their heads that clearly look like the cover head are fixed without
+    the neighbor vote (the neighbors drift the same way). Fills in `character` and `neighbors`."""
     black = black or {}
-    characters, nn, valid = assign(np.stack([h.feature for h in heads]), [h.page for h in heads], covers)
+    features = np.stack([h.feature for h in heads])
+    characters, nn, valid = assign(features, [h.page for h in heads], covers)
+    own = (features / np.linalg.norm(features, axis=1, keepdims=True)) @ (
+        covers / np.linalg.norm(covers, axis=1, keepdims=True)
+    ).T
     for i, h in enumerate(heads):
         h.character = int(characters[i])
         h.neighbors = [int(j) for j, v in zip(nn[i], valid[i], strict=True) if v]
@@ -312,14 +320,14 @@ def plan(
                 profiles[c] = np.tile(black[c], (len(CENTERS), 1)).astype(np.float32)
             ranges[c] = tone_range(tones)
     todo: dict[int, list[tuple[Box, int]]] = {}
-    for h in heads:
+    for i, h in enumerate(heads):
         c = h.character
         if c not in profiles or h.tone is None or not ranges[c][0] <= h.tone <= ranges[c][1]:
             continue
         if matches(h.bands, profiles[c]):
             continue
         support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
-        if support >= SUPPORT or c in black:
+        if support >= SUPPORT or (c in black and own[i, c] >= BLACK_SIMILARITY):
             todo.setdefault(h.page, []).append((h.box, c))
     return todo, profiles
 
