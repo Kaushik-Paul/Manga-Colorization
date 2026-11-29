@@ -1,0 +1,91 @@
+"""Hair drift fix: the decision logic and recoloring (no models)."""
+
+import numpy as np
+from PIL import Image
+
+from main.colorizer import hair as H
+
+
+def _features(rng, center, n, noise=0.05):
+    return center + noise * rng.standard_normal((n, len(center)))
+
+
+def test_assign_votes_with_similar_heads_and_skips_unclear_ones():
+    rng = np.random.default_rng(0)
+    a, b = np.eye(8)[0], np.eye(8)[1]
+    feats = np.vstack([_features(rng, a, 12), _features(rng, b, 12), [(a + b) / 2]])
+    pages = list(range(len(feats)))  # one head per page
+    chars, nn, valid = H.assign(feats, pages, np.stack([a, b]))
+    assert (chars[:12] == 0).all() and (chars[12:24] == 1).all()
+    assert chars[24] == -1  # halfway between both characters
+    assert valid.all() and nn.shape == (25, H.NEIGHBORS)
+
+
+def test_assign_ignores_heads_on_the_same_page():
+    feats = np.array([[1.0, 0.0], [1.0, 0.01], [0.0, 1.0]])
+    _, nn, valid = H.assign(feats, [0, 0, 1], np.array([[1.0, 0.0], [0.0, 1.0]]))
+    for i, page in enumerate([0, 0, 1]):
+        assert all(page != [0, 0, 1][j] for j, v in zip(nn[i], valid[i], strict=True) if v)
+
+
+def _black_hair_page():
+    """Black hair (0) with a white highlight inside, a brown-haired neighbor (110) touching it,
+    and a mid-gray eye mask (125) the segmenter also calls hair."""
+    gray = np.full((200, 200), 240, np.float32)
+    hair = np.zeros((200, 200), bool)
+    gray[20:80, 40:100] = 0
+    hair[20:80, 40:100] = True
+    gray[40:44, 60:80] = 250  # highlight
+    gray[60:70, 45:95] = 125  # eye mask
+    gray[20:80, 100:150] = 110  # neighbor's hair
+    hair[20:80, 100:150] = True
+    return gray, hair
+
+
+def test_fix_region_keeps_neighbors_and_props_out():
+    gray, hair = _black_hair_page()
+    box = (40, 20, 100, 80, "head", 0.9)
+    region = H.fix_region(hair, gray, box)
+    assert region[30, 50] and region[42, 70]  # the hair and its enclosed highlight
+    assert not region[65, 70]  # the eye mask
+    assert not region[50, 120]  # the brown-haired neighbor
+    assert H.hair_region(hair, box)[50, 120]  # ... which the color measurement does include
+
+
+def test_profile_takes_the_common_color_and_matches_by_distance():
+    yellow = [(1000, -30.0, 10.0)] * 5
+    black = [(1000, -2.0, 1.0)] * 5
+    heads = [black] * 8 + [yellow] * 2
+    prof = H.profile(heads)
+    assert np.allclose(prof[1], (-2, 1), atol=1)
+    assert H.matches(black, prof) and not H.matches(yellow, prof)
+    assert np.isnan(H.profile(heads[:4])).all()  # too few heads for any band
+
+
+def _head(page, chroma, tone=10.0, feature=(1.0, 0.0)):
+    return H._Head(page, (0, 0, 10, 10, "head", 0.9), np.array(feature), [(1000, *chroma)] * 5, tone)
+
+
+def test_plan_fixes_drifted_heads_of_a_known_character():
+    rng = np.random.default_rng(1)
+    heads = [_head(i, (-2.0, 1.0)) for i in range(20)] + [_head(20, (-30.0, 10.0)), _head(21, (-30.0, 10.0), tone=150)]
+    for h in heads:
+        h.feature = h.feature + 0.01 * rng.standard_normal(2)
+    todo, profiles = H.plan(heads, np.array([[1.0, 0.0], [0.0, 1.0]]))
+    assert list(todo) == [20]  # page 21's head is drawn far lighter than this character's hair
+    assert set(profiles) == {0}
+    few = [_head(i, (-2.0, 1.0)) for i in range(H.MIN_HEADS - 2)] + [_head(99, (-30.0, 10.0))]
+    assert H.plan(few, np.array([[1.0, 0.0]]))[0] == {}  # too few heads for a profile
+
+
+def test_recolor_changes_chroma_inside_the_region_only():
+    colored = Image.new("RGB", (100, 100), (220, 180, 60))  # yellow
+    gray = np.full((100, 100), 40, np.float32)
+    region = np.zeros((100, 100), bool)
+    region[20:80, 20:80] = True
+    prof = np.array([[0, 0]] * 5, np.float32)  # neutral
+    out = H.recolor(colored, gray, [(region, prof)])
+    y_in, cb_in, cr_in = out.convert("YCbCr").getpixel((50, 50))
+    assert abs(cb_in - 128) <= 2 and abs(cr_in - 128) <= 2
+    assert abs(y_in - colored.convert("YCbCr").getpixel((50, 50))[0]) <= 2  # luma kept
+    assert out.getpixel((5, 5)) == colored.getpixel((5, 5))

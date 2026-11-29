@@ -61,6 +61,11 @@ Before a page goes to the model, bare skin found on the grayscale page becomes a
 colors. On pages a tagger finds dark-skinned characters on, their skin is hinted too, also where
 the skin detector mistakes it for clothes.
 
+When all pages are done, a CPU pass (`main/colorizer/hair.py`) puts hair back to its
+character's usual color where one page drifted (a black-haired woman with another character's
+blond streaks): a character-identity model matches each head to the characters on the colored
+pages, and the hair color most of that character's pages agree on is the reference.
+
 ## GPU quota
 
 The status bar shows the real ZeroGPU quota left today, the same number as
@@ -148,6 +153,8 @@ uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # spends GP
     no license stated; the author has been told it is used here.
   - Head detector `head_detect_v2.0_s` (deepghs/anime_head_detection): MIT.
   - WD SwinV2 tagger v3 (SmilingWolf/wd-swinv2-tagger-v3): Apache-2.0.
+- Hair fix (`main/colorizer/hair.py`): the skin hints' head detector and AnimeSeg, plus CCIP
+  `ccip-caformer-24-randaug-pruned` (deepghs/ccip_onnx), OpenRAIL; downloaded at run time.
 - Color library images: generated with FLUX.2 [klein] 4B (Apache-2.0), see
   `main/colorizer/assets/library/library.json`.
 - You are responsible for the manga you process.
