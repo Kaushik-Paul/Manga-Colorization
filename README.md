@@ -64,7 +64,9 @@ the skin detector mistakes it for clothes.
 When all pages are done, a CPU pass (`main/colorizer/hair.py`) puts hair back to its
 character's usual color where one page drifted (a black-haired woman with another character's
 blond streaks): a character-identity model matches each head to the characters on the colored
-pages, and the hair color most of that character's pages agree on is the reference.
+pages, and the hair color most of that character's pages agree on is the reference. For a
+character with black hair on the cover, the cover's black is the reference instead, since the
+model tends to turn black hair brown or wine red on most pages.
 
 ## GPU quota
 

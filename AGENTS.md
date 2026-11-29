@@ -141,8 +141,10 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 5. Hair fix (CPU, after all pages, `colorizer/hair.py`, `JobOptions.hair_fix`, on): heads
    (anime_head_detection) get CCIP identity features, smoothed over each head's 10 most similar
    heads on other pages and matched to the heads on the colored pages. Per character (≥ 15
-   heads), the most common hair chroma per gray band is its profile. A head far from it, whose
-   neighbors mostly match it, gets the profile's chroma on its hair at its own drawn tone (luma
+   heads), the most common hair chroma per gray band is its profile; a character whose cover hair
+   is black (≥ 70 % darker than luma 60, in a region no other cover head shares) takes the cover's
+   chroma instead (at most 6). A head far from the profile, whose neighbors mostly match it (not
+   needed for black cover hair), gets the profile's chroma on its hair at its own drawn tone (luma
    kept). Skipped: heads outside the character's hair tone range, hair drawn in the skin's tone.
    Changed pages are re-encoded before packaging; checkpoints keep the uncorrected pages.
 6. Output encoding (`jobs.encode_page`). The owner wants output about the size of the input,
@@ -498,7 +500,24 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
       72 assigned, 31 fixed on 23 pages, 111 s, 3.0 GPU min for the job).
     - Live result: p44's bright red hair turned dark brown-black, and p7's red-haired woman kept her
       red. The fix follows each character's majority color, so it can't repair hair the model gets
-      wrong on most pages (see Open items).
+      wrong on most pages (next bullet).
+  - Black cover hair (2026-11-29): the Tomo Mama DeliHeal mom (black hair on the cover) came out
+    brown or wine red on most pages of the current pipeline: over all 97 hair-bearing heads of a
+    full re-run, 17 black, 31 brown, 49 red (the 2026-11-27 outputs: 62, 22, 13). Her majority
+    profile was brown, so the fix even turned her black pages brown (p9).
+    - Cause, probe A/Bs (deterministic: the old config reproduced the old pages exactly): no single
+      change. On 8 pages that went black → red, the old config (scene library top-k 2, no tiles,
+      skin references or hints; mean Cr +1.9) plus tiles gave +6.9, plus skin references +7.6,
+      plus skin hints +4.6; the current config +18.4. Removing one of them from the current config,
+      or adding the library back (top-k 1), left p55 brown; without any skin references p30, p44
+      got redder. Reverting would also undo the skin fixes; not done.
+    - Fix: the cover's hair color for black-haired cover characters, without the neighbor vote
+      (the neighbors drift the same way; with it only 4 heads were fixed). On the full re-run: 60
+      heads on 40 pages back to the cover's blue-black, all of them the mom (checked page by page);
+      long strands far below the head keep some red. No other tested archive has such a cover head
+      (Gitei's two cover heads share one hair region; the others' dark share ≤ 0.55, hers 0.85),
+      so their fixes are unchanged (Gitei 97, Ijiri 18, Osanazuma 0, Shinkansen 14). The cap of 6
+      keeps a blue sheen from turning hair navy.
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own
@@ -518,11 +537,10 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   assumption is wrong; fix the anchor or turn it off (`QUOTA_ANCHOR_TIME=off`) and record why.
 - Hair drift: the hair fix (PR #66) handles most of it. Left: a few heads assigned to the wrong
   character in Gitei, and archives whose colored pages show few heads (no profile, no fix).
-- Tomo Mama DeliHeal's mom has black hair on the cover and came out black in the 2026-11-27
-  outputs. The current pipeline colors it brown on many pages (p9, p30, p55: brown before the
-  hair fix, checked with the probe), so her hair profile is now reddish brown. The cause is
-  unknown (tiles, skin references or skin/face hints came after those outputs); find it with
-  probe A/Bs on p55 before changing anything.
+- Black hair drifts warm in the current pipeline (tiles, skin references and hints each add some,
+  see Hair drift). The hair fix repairs it only for characters with black hair on the cover;
+  black-haired characters who aren't on a cover, or whose cover hair is shared or lit (Gitei),
+  stay as Cobra colors them.
 - Skin: the tagged dark-skin hints (PR #63) fixed Netorase p13 and the p10/p18 heads. Left: the
   teal body at the bottom of p10, p30 (the tagger finds no dark head), and his hands, which come
   out blue (p15, p18); the flood starts from heads only.
