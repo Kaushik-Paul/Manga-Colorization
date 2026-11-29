@@ -78,6 +78,33 @@ def test_plan_fixes_drifted_heads_of_a_known_character():
     assert H.plan(few, np.array([[1.0, 0.0]]))[0] == {}  # too few heads for a profile
 
 
+def test_black_haired_cover_character_overrides_a_drifted_majority():
+    rng = np.random.default_rng(2)
+    heads = [_head(i, (-6.0, 14.0)) for i in range(16)] + [_head(16 + i, (5.0, 0.0)) for i in range(4)]
+    for h in heads:
+        h.feature = h.feature + 0.01 * rng.standard_normal(2)
+    covers = np.array([[1.0, 0.0], [0.0, 1.0]])
+    assert sorted(H.plan(heads, covers)[0]) == [16, 17, 18, 19]  # the brown majority would turn black heads brown
+    todo, profiles = H.plan(heads, covers, {0: np.array([5.0, 0.0], np.float32)})
+    assert np.allclose(profiles[0], (5, 0))
+    assert sorted(todo) == list(range(16))  # every brown head, without a neighbor vote; black ones kept
+
+
+def test_black_hair_needs_dark_unshared_cover_hair():
+    ycc = np.zeros((100, 100, 3), np.float32)
+    ycc[..., 0], ycc[..., 1], ycc[..., 2] = 30, 128 + 16, 128  # dark, blue sheen
+    region = np.zeros((100, 100), bool)
+    region[:60, :60] = True
+    chroma = H.black_hair(ycc, region, [])
+    assert chroma is not None and np.allclose(chroma, (H.BLACK_CHROMA, 0))  # capped: black, not navy
+    assert H.black_hair(ycc, region, [region.copy()]) is None  # two cover heads share this hair
+    ycc[..., 0] = 150
+    assert H.black_hair(ycc, region, []) is None  # light hair
+    small = np.zeros((100, 100), bool)
+    small[:10, :10] = True
+    assert H.black_hair(ycc, small, []) is None  # too little hair to tell
+
+
 def test_recolor_changes_chroma_inside_the_region_only():
     colored = Image.new("RGB", (100, 100), (220, 180, 60))  # yellow
     gray = np.full((100, 100), 40, np.float32)
