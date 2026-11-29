@@ -187,3 +187,90 @@ def test_hinter_skin_color_takes_the_reference_with_most_skin():
 
 def test_cpu_threads_is_positive():
     assert sh.cpu_threads() >= 1
+
+
+def test_head_crop_covers_the_head_and_the_body_below():
+    assert sh.head_crop((100, 100, 140, 150, "head", 0.9), (1000, 1000)) == (45, 65, 195, 290)
+    assert sh.head_crop((0, 0, 40, 50, "head", 0.9), (100, 120)) == (0, 0, 95, 120)
+
+
+def _dark_man_page():
+    """Gray 120 figure (head + body joined at a thin neck) on a white page, a gray-120 wall panel
+    beside it behind a black frame line, and a black outline across the body."""
+    gray = np.full((400, 400), 250, np.uint8)
+    gray[50:110, 150:210] = 120  # head
+    gray[110:120, 175:185] = 120  # neck
+    gray[120:300, 130:230] = 120  # body
+    gray[200:202, 130:230] = 0  # line art inside the body (no gap: the lower body is cut off)
+    gray[:, 260:263] = 0  # panel frame
+    gray[:, 263:] = 120  # wall of the same tone, next panel
+    return gray
+
+
+def test_dark_flood_grows_from_the_face_and_stops_at_line_art():
+    gray = _dark_man_page()
+    m = sh.dark_flood(gray, (150, 50, 210, 110, "head", 0.9))
+    assert m[80, 180] and m[150, 180] and m[115, 180]
+    assert not m[250, 180]  # behind the line
+    assert not m[100, 300] and not m[10, 10]  # the wall and the paper
+    # A light face is not dark skin.
+    assert not sh.dark_flood(np.full((400, 400), 200, np.uint8), (150, 50, 210, 110, "head", 0.9)).any()
+
+
+def test_dark_flood_skips_a_pale_face_under_black_hair():
+    """The tagger also calls a woman's head dark when a dark man is in her crop. Her head box is
+    black hair and white face with only a sliver of mid gray, which must not grow into the gray
+    panel behind her."""
+    gray = np.full((400, 400), 120, np.uint8)  # gray panel background
+    gray[50:80, 150:210] = 20  # hair
+    gray[80:110, 150:210] = 250  # face
+    gray[78:82, 150:210] = 120  # a sliver of background tone in the box
+    assert not sh.dark_flood(gray, (150, 50, 210, 110, "head", 0.9)).any()
+
+
+class _Heads:
+    def __init__(self, boxes):
+        self.boxes = boxes
+
+    def detect(self, image, conf=0.3):
+        return self.boxes
+
+
+class _Tagger:
+    """The page is tagged first, then each head crop."""
+
+    def __init__(self, page, head):
+        self.page, self.head, self.calls = page, head, 0
+
+    def dark_score(self, image):
+        self.calls += 1
+        return self.page if self.calls == 1 else self.head
+
+
+def test_dark_bodies_needs_a_dark_page_and_a_dark_head():
+    page = Image.fromarray(_dark_man_page()).convert("RGB")
+    labels = np.zeros((400, 400), np.uint8)
+    head = (150, 50, 210, 110, "head", 0.9)
+
+    def run(page_score, head_score, boxes=(head,)):
+        h = _hinter([])
+        h._heads, h._tagger = _Heads(list(boxes)), _Tagger(page_score, head_score)
+        return h.dark_bodies(page, labels)
+
+    assert run(0.9, 0.9)[150, 180]
+    assert not run(0.1, 0.9).any()  # page not dark: heads are never tagged
+    assert not run(0.9, 0.2).any()  # this head isn't dark-skinned
+    assert not run(0.9, 0.9, boxes=()).any()
+    h = _hinter([])
+    h._dark_models = lambda: 1 / 0
+    assert not h.dark_bodies(page, labels).any()  # errors mean no extra hint
+
+
+def test_hinter_gives_tagged_dark_bodies_the_flat_chroma():
+    page = Image.fromarray(_dark_man_page()).convert("RGB")
+    h = _hinter([])
+    h._heads, h._tagger = _Heads([(150, 50, 210, 110, "head", 0.9)]), _Tagger(0.9, 0.9)
+    hint = h.hint(page, sh.SkinColor((-20.0, 24.0)))
+    assert hint is not None and hint.getpixel((180, 150))[3] == 255
+    _, cb, cr = hint.convert("RGB").convert("YCbCr").getpixel((180, 150))
+    assert abs(cb - 108) <= 2 and abs(cr - 152) <= 2
