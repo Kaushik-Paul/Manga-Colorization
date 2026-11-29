@@ -10,7 +10,7 @@ tells bare from covered:
   `bust`/`shld`/`belly`/`butt` covered. Run on the full page plus two 60 % crops along the
   long axis, since small figures on a full page are easy to miss.
 - AnimeSeg v3 (Mask2Former, `VioletXF/manga-character-parts-coreml` ONNX export): class 1 is
-  skin. It only runs on pages that have a bare box, as it is the slow part.
+  skin. It runs on every page (faces are hinted without a bare box); it is the slow part.
 - Faces (AnimeSeg face + nose, eroded) are hinted too, except their darkest 40 %, which keeps
   blush hatching and shadows the model's own.
 - The hint keeps the page's own (blurred) luminance. Its chroma depends on that luminance
@@ -20,12 +20,18 @@ tells bare from covered:
 - A character whose whole skin is drawn dark (median luminance under `DARK_SKIN_LUMA`, e.g. a
   tanned woman in a flat gray tone) is skin color, not shading: the warm ramp turned her salmon,
   so her body keeps the flat series chroma and her face gets no hint.
+- Dark-skinned characters that AnimeSeg labels clothes or background (a dark man not on the
+  cover came out teal, gray or blue): the WD14 tagger (`SmilingWolf/wd-swinv2-tagger-v3`) scores
+  the page for dark skin; only if it scores, each head (deepghs `anime_head_detection`) is tagged
+  on a crop of head and upper body. A dark-skinned head grows a body mask by tone (`dark_flood`),
+  which gets the flat series chroma where the other hints leave a gap.
 
 Tested on 15 bad pages from 7 archives (2026-11-28): fixed white bare skin (Tenchou p27,
 Kaa-san p5) and purple legs (Osanazuma p20); clothes got no hint and kept their colors. The ramp
 and face hints (17 pages, same day) turned olive faces and bodies peach (Osanazuma p20, Tenchou
-p35, Hitodzuma p33) and warmed near-white faces. Everything runs on the Space's CPU, outside the
-GPU function. Any failure means "no hint".
+p35, Hitodzuma p33) and warmed near-white faces. Dark bodies (2026-11-29): Netorase Apart p13
+gray man -> brown, p10 and p18 heads brown, no hint on pages without a tagged dark head.
+Everything runs on the Space's CPU, outside the GPU function. Any failure means "no hint".
 """
 
 from __future__ import annotations
@@ -80,6 +86,25 @@ POOL_RAMP.flags.writeable = False
 MIN_BAND_PIXELS = 2000  # skin pixels a band needs on the series' pages to take their chroma
 LIT_FACE_PERCENTILE = 40  # face pixels darker than this percentile get no hint (blush, shadow)
 DARK_SKIN_LUMA = 165  # a character's median skin luminance below this: dark skin, not shading
+
+# Dark-skinned characters that AnimeSeg labels as clothes or background (e.g. a dark-skinned man in a
+# flat gray tone): a tagger decides which heads are dark-skinned, and the skin around those heads is
+# found by growing from the face over pixels of the same tone.
+HEAD_REPO = "deepghs/anime_head_detection"
+HEAD_REVISION = "06604feee81983792a57c21081e539c0ae229833"
+HEAD_MODEL = "head_detect_v2.0_s"
+HEAD_SCORE = 0.5
+TAGGER_REPO = "SmilingWolf/wd-swinv2-tagger-v3"
+TAGGER_REVISION = "627aef95638667ddcaa3ac8ae625e88ea5b02f51"
+DARK_TAGS = ("dark_skin", "dark-skinned_male", "dark-skinned_female")
+DARK_PAGE_SCORE = 0.2  # the whole page must score this before its heads are tagged one by one
+DARK_HEAD_SCORE = 0.35  # a head (with its body below) at this score is a dark-skinned character
+DARK_FLOOD_TONE = 20  # grow over pixels within this of the face's median (blurred) tone
+DARK_FLOOD_MAX_TONE = 165  # a lighter face is not dark skin (same limit as DARK_SKIN_LUMA)
+# Share of the inner head box at the seed's tone. A dark face fills it evenly (0.48-0.81 on Netorase
+# Apart); a pale face under black hair next to a dark man (whose crop the tagger also calls dark)
+# leaves a mix of white and black (<= 0.28), and growing from it filled the gray panel behind her.
+DARK_SEED_SHARE = 0.4
 
 Box = tuple[int, int, int, int, str, float]  # x1, y1, x2, y2, label, score (page pixels)
 
@@ -169,16 +194,23 @@ POOL_COLOR = SkinColor()
 
 
 class BodyPartDetector:
-    def __init__(self) -> None:
+    """A deepghs YOLOv8 ONNX detector; by default booru_yolo (body parts), `head_detector()` for heads."""
+
+    def __init__(self, repo: str = YOLO_REPO, model: str = YOLO_MODEL, revision: str = YOLO_REVISION) -> None:
         t = time.perf_counter()
-        path = hf_hub_download(YOLO_REPO, f"{YOLO_MODEL}/model.onnx", revision=YOLO_REVISION)
-        meta = hf_hub_download(YOLO_REPO, f"{YOLO_MODEL}/meta.json", revision=YOLO_REVISION)
-        self.labels = json.loads(Path(meta).read_text())["labels"]
+        path = hf_hub_download(repo, f"{model}/model.onnx", revision=revision)
         self.session = _session(path)
-        imgsz = self.session.get_modelmeta().custom_metadata_map.get("imgsz")
+        meta = self.session.get_modelmeta().custom_metadata_map
+        if repo == YOLO_REPO:
+            labels = hf_hub_download(repo, f"{model}/meta.json", revision=revision)
+            self.labels = json.loads(Path(labels).read_text())["labels"]
+        else:  # names = "{0: 'head'}"
+            names = dict(item.split(": ") for item in meta["names"].strip("{}").split(", "))
+            self.labels = [names[str(i)].strip("'\"") for i in range(len(names))]
+        imgsz = meta.get("imgsz")
         self.infer_size = tuple(json.loads(imgsz)) if imgsz else (640, 640)
         self._lock = threading.Lock()
-        log.info("booru_yolo loaded in %.1fs (input %s)", time.perf_counter() - t, self.infer_size)
+        log.info("%s loaded in %.1fs (input %s)", model, time.perf_counter() - t, self.infer_size)
 
     def detect(self, image: Image.Image, conf: float = MIN_SCORE) -> list[Box]:
         rgb = image.convert("RGB")
@@ -193,6 +225,91 @@ class BodyPartDetector:
             view = image if (x0, y0, x1, y1) == (0, 0, *image.size) else image.crop((x0, y0, x1, y1))
             boxes += [(a + x0, b + y0, c + x0, d + y0, lab, s) for a, b, c, d, lab, s in self.detect(view)]
         return boxes
+
+
+def head_detector() -> BodyPartDetector:
+    return BodyPartDetector(HEAD_REPO, HEAD_MODEL, HEAD_REVISION)
+
+
+# ---- WD14 tagger (dark skin) ----
+
+
+class DarkSkinTagger:
+    """SmilingWolf's WD SwinV2 v3 tagger, read for the dark-skin tags only (same preprocessing as
+    imgutils' `get_wd14_tags`: pad to a white square, bicubic resize, BGR, 0-255)."""
+
+    def __init__(self) -> None:
+        import csv
+
+        t = time.perf_counter()
+        self.session = _session(hf_hub_download(TAGGER_REPO, "model.onnx", revision=TAGGER_REVISION))
+        tags = hf_hub_download(TAGGER_REPO, "selected_tags.csv", revision=TAGGER_REVISION)
+        with open(tags, newline="") as f:
+            names = [row["name"] for row in csv.DictReader(f)]
+        self.indices = [names.index(tag) for tag in DARK_TAGS]
+        inp = self.session.get_inputs()[0]
+        self.input_name, self.size = inp.name, inp.shape[1]
+        self._lock = threading.Lock()
+        log.info("WD tagger loaded in %.1fs", time.perf_counter() - t)
+
+    def dark_score(self, image: Image.Image) -> float:
+        """Highest of the dark-skin tag probabilities."""
+        rgb = image.convert("RGB")
+        side = max(rgb.size)
+        square = Image.new("RGB", (side, side), (255, 255, 255))
+        square.paste(rgb, ((side - rgb.width) // 2, (side - rgb.height) // 2))
+        if side != self.size:
+            square = square.resize((self.size, self.size), Image.BICUBIC)
+        data = np.asarray(square, np.float32)[:, :, ::-1][None].copy()
+        with self._lock:
+            (pred,) = self.session.run(None, {self.input_name: data})[:1]
+        return float(pred[0, self.indices].max())
+
+
+def head_crop(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """What the tagger sees for one head: the head and the body below it."""
+    w, h = size
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    s = max(box[2] - box[0], box[3] - box[1])
+    return (
+        int(max(0, cx - 1.5 * s)), int(max(0, cy - 1.2 * s)), int(min(w, cx + 1.5 * s)), int(min(h, cy + 3.3 * s))
+    )  # fmt: skip
+
+
+def dark_flood(gray: np.ndarray, box: Box) -> np.ndarray:
+    """Skin of a dark-skinned character, grown from the middle of its head box.
+
+    Seed: the inner 3/4 of the head box without line art or highlights. AnimeSeg hair is not left
+    out: it labels a bald dark head as hair, which left too small a seed.
+    If its median tone (blurred) is dark enough and covers `DARK_SEED_SHARE` of the box, grow over
+    4-connected pixels within `DARK_FLOOD_TONE` of it, inside a body-sized box around the head.
+    Line art darker than the skin blocks the growth: without that barrier it ran into walls and
+    floors of the same gray."""
+    import cv2  # on the Space only (requirements.txt)
+
+    h, w = gray.shape
+    blur = cv2.GaussianBlur(gray.astype(np.uint8), (0, 0), 1.5 * w / 1200).astype(np.float32)
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    s = max(box[2] - box[0], box[3] - box[1])
+    seed = np.zeros((h, w), bool)
+    r = s * 0.375
+    seed[max(0, int(cy - r)) : max(0, int(cy + r)), max(0, int(cx - r)) : max(0, int(cx + r))] = True
+    area = int(seed.sum())
+    seed &= (blur >= 50) & (blur <= 235)
+    if seed.sum() < 50:
+        return np.zeros((h, w), bool)
+    tone = float(np.median(blur[seed]))
+    near = (np.abs(blur - tone) <= DARK_FLOOD_TONE).astype(np.uint8)
+    if tone >= DARK_FLOOD_MAX_TONE or (seed & (near > 0)).sum() < DARK_SEED_SHARE * area:
+        return np.zeros((h, w), bool)
+    lines = (gray < min(80, tone - 45)).astype(np.uint8)
+    near &= 1 - cv2.dilate(lines, np.ones((3, 3), np.uint8), iterations=max(1, round(w / 1200)))
+    body = np.zeros((h, w), np.uint8)
+    body[max(0, int(cy - 1.5 * s)) : min(h, int(cy + 6 * s)), max(0, int(cx - 2.5 * s)) : min(w, int(cx + 2.5 * s))] = 1
+    near &= body
+    _, comp = cv2.connectedComponents(near, connectivity=4)
+    ids = np.unique(comp[seed & (near > 0)])
+    return np.isin(comp, ids[ids > 0])
 
 
 # ---- AnimeSeg skin ----
@@ -360,6 +477,8 @@ class SkinHinter:
         self._lock = threading.Lock()
         self._detector: BodyPartDetector | None = None
         self._segmenter: SkinSegmenter | None = None
+        self._heads: BodyPartDetector | None = None
+        self._tagger: DarkSkinTagger | None = None
 
     def _models(self) -> tuple[BodyPartDetector, SkinSegmenter]:
         with self._lock:
@@ -368,6 +487,34 @@ class SkinHinter:
             if self._segmenter is None:
                 self._segmenter = SkinSegmenter()
             return self._detector, self._segmenter
+
+    def _dark_models(self) -> tuple[BodyPartDetector, DarkSkinTagger]:
+        with self._lock:
+            if self._heads is None:
+                self._heads = head_detector()
+            if self._tagger is None:
+                self._tagger = DarkSkinTagger()
+            return self._heads, self._tagger
+
+    def dark_bodies(self, page: Image.Image, labels: np.ndarray) -> np.ndarray:
+        """Skin of dark-skinned characters (`dark_flood` from each head the tagger calls
+        dark-skinned), eroded like the body mask. Empty on pages the tagger finds no dark skin on,
+        and on any error. The page is tagged first (one call); its heads only when it scores."""
+        empty = np.zeros(labels.shape, bool)
+        try:
+            heads_model, tagger = self._dark_models()
+            heads = [b for b in heads_model.detect(page, conf=HEAD_SCORE) if b[4] == "head"]
+            if not heads or tagger.dark_score(page) < DARK_PAGE_SCORE:
+                return empty
+            gray = np.asarray(page.convert("L"))
+            out = empty.copy()
+            for box in heads:
+                if tagger.dark_score(page.crop(head_crop(box, page.size))) >= DARK_HEAD_SCORE:
+                    out |= dark_flood(gray, box)
+            return erode(out, max(3, int(page.width * 0.006)) | 1) if out.any() else out
+        except Exception as exc:
+            log.warning("Dark skin search skipped: %s", exc)
+            return empty
 
     def skin_color(self, references: list[Image.Image]) -> SkinColor:
         """Flat chroma of the series' colored page with the most skin (else `POOL_CHROMA`), and
@@ -400,14 +547,17 @@ class SkinHinter:
             luma = blurred_luma(page, max(1.0, page.width / 400))
             dark = dark_skin(labels, luma)
             warm = (body | lit_face(labels, luma)) & ~dark
-            mask = warm | (body & dark)
+            extra = self.dark_bodies(page, labels) & ~warm
+            mask = warm | (body & dark) | extra
+            flat = dark | extra
             log.info(
-                "Skin hint: %.1f%% of the page, %.1f%% dark skin (%.1fs)",
+                "Skin hint: %.1f%% of the page, %.1f%% dark skin, %.1f%% tagged dark bodies (%.1fs)",
                 100 * mask.mean(),
                 100 * (mask & dark).mean(),
+                100 * extra.mean(),
                 time.perf_counter() - t,
             )
-            return hint_image(page, mask, color, flat=dark) if mask.any() else None
+            return hint_image(page, mask, color, flat=flat) if mask.any() else None
         except Exception as exc:
             log.warning("Skin hint skipped: %s", exc)
             return None
