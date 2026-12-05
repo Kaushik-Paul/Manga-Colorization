@@ -23,14 +23,17 @@ tells bare from covered:
 - Dark-skinned characters that AnimeSeg labels clothes or background (a dark man not on the
   cover came out teal, gray or blue): the WD14 tagger (`SmilingWolf/wd-swinv2-tagger-v3`) scores
   the page for dark skin; only if it scores, each head (deepghs `anime_head_detection`) is tagged
-  on a crop of head and upper body. A dark-skinned head grows a body mask by tone (`dark_flood`),
-  which gets the flat series chroma where the other hints leave a gap.
+  on a crop of head and upper body. A dark-skinned head grows a body mask by tone (`head_flood`),
+  which gets the flat series chroma where the other hints leave a gap. Hands (deepghs
+  `anime_hand_detection`) at that head's tone grow one too (`hand_flood`): a hand resting on
+  another character isn't connected to its head, and came out blue.
 
 Tested on 15 bad pages from 7 archives (2026-11-28): fixed white bare skin (Tenchou p27,
 Kaa-san p5) and purple legs (Osanazuma p20); clothes got no hint and kept their colors. The ramp
 and face hints (17 pages, same day) turned olive faces and bodies peach (Osanazuma p20, Tenchou
 p35, Hitodzuma p33) and warmed near-white faces. Dark bodies (2026-11-29): Netorase Apart p13
-gray man -> brown, p10 and p18 heads brown, no hint on pages without a tagged dark head.
+gray man -> brown, p10 and p18 heads brown, no hint on pages without a tagged dark head. Hands
+(2026-12-05, GPU A/B): p10's teal body and blue hands and p18's blue hand -> brown.
 Everything runs on the Space's CPU, outside the GPU function. Any failure means "no hint".
 """
 
@@ -105,6 +108,14 @@ DARK_FLOOD_MAX_TONE = 165  # a lighter face is not dark skin (same limit as DARK
 # Apart); a pale face under black hair next to a dark man (whose crop the tagger also calls dark)
 # leaves a mix of white and black (<= 0.28), and growing from it filled the gray panel behind her.
 DARK_SEED_SHARE = 0.4
+# Hands and arms of a dark-skinned character often aren't connected to the head (a hand on another
+# character's body), so they came out blue or teal. On pages with a dark-skinned head, hands are
+# detected too (deepghs `anime_hand_detection`, OpenRAIL) and grown like the head.
+HAND_REPO = "deepghs/anime_hand_detection"
+HAND_REVISION = "dba2c5bec15fcee9ac4909b244a84e8783cf46a2"
+HAND_MODEL = "hand_detect_v1.0_s"
+HAND_SCORE = 0.35
+HAND_TONE = 25  # a hand's seed tone must be this close to a dark-skinned head's on the page
 
 Box = tuple[int, int, int, int, str, float]  # x1, y1, x2, y2, label, score (page pixels)
 
@@ -276,40 +287,70 @@ def head_crop(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:
     )  # fmt: skip
 
 
-def dark_flood(gray: np.ndarray, box: Box) -> np.ndarray:
-    """Skin of a dark-skinned character, grown from the middle of its head box.
+Rect = tuple[float, float, float, float]  # x1, y1, x2, y2 (page pixels)
 
-    Seed: the inner 3/4 of the head box without line art or highlights. AnimeSeg hair is not left
-    out: it labels a bald dark head as hair, which left too small a seed.
-    If its median tone (blurred) is dark enough and covers `DARK_SEED_SHARE` of the box, grow over
-    4-connected pixels within `DARK_FLOOD_TONE` of it, inside a body-sized box around the head.
-    Line art darker than the skin blocks the growth: without that barrier it ran into walls and
-    floors of the same gray."""
+
+def tone_flood(gray: np.ndarray, seed_rect: Rect, limit: Rect) -> tuple[np.ndarray, float | None]:
+    """Dark skin grown by tone from a seed rectangle: (mask, seed tone), or (empty, None).
+
+    The seed is `seed_rect` without line art or highlights. If its median tone (blurred) is dark
+    enough and covers `DARK_SEED_SHARE` of the rectangle, grow over 4-connected pixels within
+    `DARK_FLOOD_TONE` of it, inside `limit`. Line art darker than the skin blocks the growth:
+    without that barrier it ran into walls and floors of the same gray."""
     import cv2  # on the Space only (requirements.txt)
 
     h, w = gray.shape
+    empty = np.zeros((h, w), bool)
     blur = cv2.GaussianBlur(gray.astype(np.uint8), (0, 0), 1.5 * w / 1200).astype(np.float32)
-    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-    s = max(box[2] - box[0], box[3] - box[1])
     seed = np.zeros((h, w), bool)
-    r = s * 0.375
-    seed[max(0, int(cy - r)) : max(0, int(cy + r)), max(0, int(cx - r)) : max(0, int(cx + r))] = True
+    x1, y1, x2, y2 = seed_rect
+    seed[max(0, int(y1)) : max(0, int(y2)), max(0, int(x1)) : max(0, int(x2))] = True
     area = int(seed.sum())
     seed &= (blur >= 50) & (blur <= 235)
     if seed.sum() < 50:
-        return np.zeros((h, w), bool)
+        return empty, None
     tone = float(np.median(blur[seed]))
     near = (np.abs(blur - tone) <= DARK_FLOOD_TONE).astype(np.uint8)
     if tone >= DARK_FLOOD_MAX_TONE or (seed & (near > 0)).sum() < DARK_SEED_SHARE * area:
-        return np.zeros((h, w), bool)
+        return empty, None
     lines = (gray < min(80, tone - 45)).astype(np.uint8)
     near &= 1 - cv2.dilate(lines, np.ones((3, 3), np.uint8), iterations=max(1, round(w / 1200)))
-    body = np.zeros((h, w), np.uint8)
-    body[max(0, int(cy - 1.5 * s)) : min(h, int(cy + 6 * s)), max(0, int(cx - 2.5 * s)) : min(w, int(cx + 2.5 * s))] = 1
-    near &= body
+    inside = np.zeros((h, w), np.uint8)
+    x1, y1, x2, y2 = limit
+    inside[max(0, int(y1)) : min(h, int(y2)), max(0, int(x1)) : min(w, int(x2))] = 1
+    near &= inside
     _, comp = cv2.connectedComponents(near, connectivity=4)
     ids = np.unique(comp[seed & (near > 0)])
-    return np.isin(comp, ids[ids > 0])
+    return np.isin(comp, ids[ids > 0]), tone
+
+
+def head_flood(gray: np.ndarray, box: Box) -> tuple[np.ndarray, float | None]:
+    """Skin of a dark-skinned character, grown from the middle of its head box (`tone_flood`):
+    seed = the inner 3/4 of the head box, limit = a body-sized box around the head. AnimeSeg hair
+    is not left out of the seed: it labels a bald dark head as hair, which left too small a seed."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    s = max(box[2] - box[0], box[3] - box[1])
+    r = s * 0.375
+    return tone_flood(gray, (cx - r, cy - r, cx + r, cy + r), (cx - 2.5 * s, cy - 1.5 * s, cx + 2.5 * s, cy + 6 * s))
+
+
+def dark_flood(gray: np.ndarray, box: Box) -> np.ndarray:
+    return head_flood(gray, box)[0]
+
+
+def hand_flood(gray: np.ndarray, box: Box, tones: list[float]) -> np.ndarray:
+    """Skin of a dark-skinned character's hand and arm, grown from a hand box (`tone_flood`):
+    seed = the inner 3/4 of the box, limit = one hand size around it. Only a hand at the tone of a
+    dark-skinned head on the same page (within `HAND_TONE`): a light character's hand in a gray
+    tone, or one in shadow, stays out."""
+    x1, y1, x2, y2 = box[:4]
+    bw, bh = x2 - x1, y2 - y1
+    cx, cy, s = (x1 + x2) / 2, (y1 + y2) / 2, max(bw, bh)
+    seed = (cx - 0.375 * bw, cy - 0.375 * bh, cx + 0.375 * bw, cy + 0.375 * bh)
+    mask, tone = tone_flood(gray, seed, (x1 - s, y1 - s, x2 + s, y2 + s))
+    if tone is None or not any(abs(tone - t) <= HAND_TONE for t in tones):
+        return np.zeros(gray.shape, bool)
+    return mask
 
 
 # ---- AnimeSeg skin ----
@@ -479,6 +520,7 @@ class SkinHinter:
         self._segmenter: SkinSegmenter | None = None
         self._heads: BodyPartDetector | None = None
         self._tagger: DarkSkinTagger | None = None
+        self._hands: BodyPartDetector | None = None
 
     def _models(self) -> tuple[BodyPartDetector, SkinSegmenter]:
         with self._lock:
@@ -496,10 +538,17 @@ class SkinHinter:
                 self._tagger = DarkSkinTagger()
             return self._heads, self._tagger
 
+    def _hand_model(self) -> BodyPartDetector:
+        with self._lock:
+            if self._hands is None:
+                self._hands = BodyPartDetector(HAND_REPO, HAND_MODEL, HAND_REVISION)
+            return self._hands
+
     def dark_bodies(self, page: Image.Image, labels: np.ndarray) -> np.ndarray:
-        """Skin of dark-skinned characters (`dark_flood` from each head the tagger calls
-        dark-skinned), eroded like the body mask. Empty on pages the tagger finds no dark skin on,
-        and on any error. The page is tagged first (one call); its heads only when it scores."""
+        """Skin of dark-skinned characters (`head_flood` from each head the tagger calls
+        dark-skinned, `hand_flood` from hands at those heads' tone), eroded like the body mask.
+        Empty on pages the tagger finds no dark skin on, and on any error. The page is tagged first
+        (one call); its heads only when it scores, and hands only once a head has grown a mask."""
         empty = np.zeros(labels.shape, bool)
         try:
             heads_model, tagger = self._dark_models()
@@ -507,10 +556,16 @@ class SkinHinter:
             if not heads or tagger.dark_score(page) < DARK_PAGE_SCORE:
                 return empty
             gray = np.asarray(page.convert("L"))
-            out = empty.copy()
+            out, tones = empty.copy(), []
             for box in heads:
                 if tagger.dark_score(page.crop(head_crop(box, page.size))) >= DARK_HEAD_SCORE:
-                    out |= dark_flood(gray, box)
+                    mask, tone = head_flood(gray, box)
+                    if tone is not None:
+                        out |= mask
+                        tones.append(tone)
+            if tones:
+                for box in self._hand_model().detect(page, conf=HAND_SCORE):
+                    out |= hand_flood(gray, box, tones)
             return erode(out, max(3, int(page.width * 0.006)) | 1) if out.any() else out
         except Exception as exc:
             log.warning("Dark skin search skipped: %s", exc)

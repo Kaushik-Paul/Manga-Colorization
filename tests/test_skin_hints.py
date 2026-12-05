@@ -236,6 +236,15 @@ class _Heads:
         return self.boxes
 
 
+class _Hands:
+    def __init__(self, boxes):
+        self.boxes, self.calls = boxes, 0
+
+    def detect(self, image, conf=0.3):
+        self.calls += 1
+        return self.boxes
+
+
 class _Tagger:
     """The page is tagged first, then each head crop."""
 
@@ -254,7 +263,7 @@ def test_dark_bodies_needs_a_dark_page_and_a_dark_head():
 
     def run(page_score, head_score, boxes=(head,)):
         h = _hinter([])
-        h._heads, h._tagger = _Heads(list(boxes)), _Tagger(page_score, head_score)
+        h._heads, h._tagger, h._hands = _Heads(list(boxes)), _Tagger(page_score, head_score), _Hands([])
         return h.dark_bodies(page, labels)
 
     assert run(0.9, 0.9)[150, 180]
@@ -269,8 +278,43 @@ def test_dark_bodies_needs_a_dark_page_and_a_dark_head():
 def test_hinter_gives_tagged_dark_bodies_the_flat_chroma():
     page = Image.fromarray(_dark_man_page()).convert("RGB")
     h = _hinter([])
-    h._heads, h._tagger = _Heads([(150, 50, 210, 110, "head", 0.9)]), _Tagger(0.9, 0.9)
+    h._heads, h._tagger, h._hands = _Heads([(150, 50, 210, 110, "head", 0.9)]), _Tagger(0.9, 0.9), _Hands([])
     hint = h.hint(page, sh.SkinColor((-20.0, 24.0)))
     assert hint is not None and hint.getpixel((180, 150))[3] == 255
     _, cb, cr = hint.convert("RGB").convert("YCbCr").getpixel((180, 150))
     assert abs(cb - 108) <= 2 and abs(cr - 152) <= 2
+
+
+def _dark_hand_page():
+    """The dark man of `_dark_man_page` plus a gray-120 hand, cut off from him by a black line
+    (it rests on another character), and a lighter gray-170 hand elsewhere."""
+    gray = _dark_man_page()
+    gray[320:360, 20:60] = 120  # his hand
+    gray[318:320, 0:100] = 0  # the line that separates it from the rest
+    gray[320:360, 80:120] = 170  # a light character's hand in a gray tone
+    return gray
+
+
+def test_hand_flood_needs_the_tone_of_a_dark_head():
+    gray = _dark_hand_page()
+    hand = (25, 325, 55, 355, "hand", 0.9)
+    assert sh.hand_flood(gray, hand, [120.0])[340, 40]
+    assert not sh.hand_flood(gray, hand, [60.0]).any()  # not the dark head's tone
+    assert not sh.hand_flood(gray, (85, 325, 115, 355, "hand", 0.9), [170.0]).any()  # too light for dark skin
+    assert not sh.hand_flood(gray, hand, [120.0])[100, 300]  # stays near the hand
+
+
+def test_dark_bodies_grow_hands_only_after_a_dark_head():
+    page = Image.fromarray(_dark_hand_page()).convert("RGB")
+    labels = np.zeros((400, 400), np.uint8)
+
+    def run(head_score):
+        h = _hinter([])
+        h._heads, h._tagger = _Heads([(150, 50, 210, 110, "head", 0.9)]), _Tagger(0.9, head_score)
+        h._hands = _Hands([(25, 325, 55, 355, "hand", 0.9), (85, 325, 115, 355, "hand", 0.9)])
+        return h.dark_bodies(page, labels), h._hands.calls
+
+    mask, calls = run(0.9)
+    assert mask[150, 180] and mask[340, 40] and not mask[340, 100]
+    mask, calls = run(0.2)
+    assert not mask.any() and calls == 0  # no dark head: hands are never detected
