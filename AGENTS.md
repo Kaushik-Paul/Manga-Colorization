@@ -559,6 +559,18 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     visibly (blue bob slightly blond). Own cover similarity doesn't separate them (wrong ones at
     0.67–0.83); an identity-margin gate (< 0.06) removes those three but also five right fixes,
     one of them visible (p89:1 gray → blond). Not changed.
+  - Second pass (2026-12-05, PR #71, reverted in PR #73): plan again on the fixed pages, so a head
+    whose similar heads drifted the same way (and failed the vote) passes once they are fixed. Not
+    kept: on a live Netorase job it fixed nothing new. A fixed head still measures off its profile
+    (only hair at the head's own tone is recolored; `hair_region` measures all hair touching the
+    box), so fixed neighbors don't count as support and pass 2 only re-finds pass-1 heads.
+    Counting pass-1 heads as matching adds one head on Netorase (p19's wine-red hair, the wife).
+    Not shipped: proving it safe needs uncorrected pages of more archives (GPU).
+    - Measuring trap: `plan` on a finished archive's pages flags heads the fix already handled
+      (6 of Netorase's 7), so it overstates what another pass would do. Replay the real
+      `HairFixer.fix` on the uncorrected pages instead: a live job with `JobOptions(hair_fix=False)`
+      (checkpoints are deleted after a job), with fake head detector, AnimeSeg and CCIP returning
+      lab-precomputed outputs. On Netorase it reproduced the live log exactly (13 fixes, 11 pages).
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own
