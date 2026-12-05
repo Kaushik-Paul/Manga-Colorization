@@ -148,8 +148,6 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    chroma instead (at most 6). A head far from the profile, whose neighbors mostly match it (not
    needed for black cover hair when the head's own CCIP similarity to the cover head is ≥ 0.68), gets the profile's chroma on its hair at its own drawn tone (luma
    kept). Skipped: heads outside the character's hair tone range, hair drawn in the skin's tone.
-   A second pass plans again on the fixed pages (fixed neighbors now pass the vote), toward black
-   or gray profiles only.
    Changed pages are re-encoded before packaging; checkpoints keep the uncorrected pages.
 6. Output encoding (`jobs.encode_page`). The owner wants output about the size of the input,
    without visible quality loss:
@@ -561,17 +559,18 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     visibly (blue bob slightly blond). Own cover similarity doesn't separate them (wrong ones at
     0.67–0.83); an identity-margin gate (< 0.06) removes those three but also five right fixes,
     one of them visible (p89:1 gray → blond). Not changed.
-  - Second pass (2026-12-05, PR #71). Checkpoints are deleted after a job, so this was measured by
-    running `plan` on the final (already fixed) outputs of 8 archives that ran the current code
-    (Netorase bdfa0e, DeliHeal 525134, Gitei c58edf and 5 uploads of 2026-11-30/12-02). A head
-    whose neighbors drifted the same way fails the vote; once they are fixed it passes. Netorase
-    p19's wine-red hair (the wife, 1 of 7 such heads there) and DeliHeal p46's red hair went back
-    to black. Ungated, Gitei got 56 more fixes (labels count pages from 1 there): blue tints left
-    the brother-in-law's hair on p18 and p23, but 5 of 31 labeled heads fixed toward his blond
-    profile were the woman (p6 slightly blond) and his golden p13 went paler. Gated to profiles
-    with chroma ≤ 8 below gray 170 (`hair.neutral`; Gitei's woman 5.7–7.1, the brother-in-law
-    9.2–10.6), the second pass fixes 25 heads: the two visible ones above, the rest unchanged to
-    the eye; nothing worse.
+  - Second pass (2026-12-05, PR #71, reverted in PR #73): plan again on the fixed pages, so a head
+    whose similar heads drifted the same way (and failed the vote) passes once they are fixed. Not
+    kept: on a live Netorase job it fixed nothing new. A fixed head still measures off its profile
+    (only hair at the head's own tone is recolored; `hair_region` measures all hair touching the
+    box), so fixed neighbors don't count as support and pass 2 only re-finds pass-1 heads.
+    Counting pass-1 heads as matching adds one head on Netorase (p19's wine-red hair, the wife).
+    Not shipped: proving it safe needs uncorrected pages of more archives (GPU).
+    - Measuring trap: `plan` on a finished archive's pages flags heads the fix already handled
+      (6 of Netorase's 7), so it overstates what another pass would do. Replay the real
+      `HairFixer.fix` on the uncorrected pages instead: a live job with `JobOptions(hair_fix=False)`
+      (checkpoints are deleted after a job), with fake head detector, AnimeSeg and CCIP returning
+      lab-precomputed outputs. On Netorase it reproduced the live log exactly (13 fixes, 11 pages).
 - **Not pursued:** fewer diffusion steps (changes the output), `torch.compile`/AoT (its compile
   time comes out of the quota on every restart), and batching pages through the DiT.
 - **Several jobs at once (parallel GPU calls):** not done. ZeroGPU charges every call its own
