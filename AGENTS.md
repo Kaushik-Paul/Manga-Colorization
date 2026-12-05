@@ -459,6 +459,13 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
       body and blue hands, and p18's blue hand, turned brown; his unhinted legs on p18 went from
       blue to dark brown-gray; nothing got worse. Not fixed: p15 (its tagged heads fail the seed
       share, so there is no head tone to match) and p30.
+    - New uploads (2026-11-30/12-02), where the tagger fires far more than on the old 15 archives
+      (tanned "gal" heroines: 2eb818, 166a79; parts of 2df82f and b9f967): hands added masks on 2
+      pages only, both 2eb818 (the tanned heroine's own skin and hands, plus a man's fingers on
+      her), where the flat series chroma is her cover tan. The head floods of PR #63 already fire
+      on 8 of 2eb818's 25 pages and 3 of 166a79's, and on 2eb818 they leak onto her cap and hair
+      and a man's hair; the outputs still look right because her flat tan is close to those
+      colors. Worth a gate if a tanned character's flood ever lands on clothes of a far-off color.
     - Identity propagation for p30 (CCIP of every head, matched to heads tagged dark elsewhere in
       the archive, mean of the 3 best ≥ 0.75): not used. It marked the light-skinned old men and
       walls, not the dark men; CCIP doesn't tell the archive's several bald men apart.
