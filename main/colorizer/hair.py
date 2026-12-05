@@ -39,6 +39,13 @@ their own similarity to the cover head was 0.55-0.66, hers 0.71-0.88, so only he
 more skip the neighbor vote. Dark hair's own shadows and ink (darker than the head's hair tone minus
 50) kept a red tint on her hair's edges; they are part of the region now (reddish dark hair pixels
 left on DeliHeal p21, 26, 48, 50: −45 to −76 %; no other tested archive changed visibly).
+
+Second pass (2026-12-05): a head whose similar heads had drifted too fails the neighbor vote, so the
+first pass skips it; once those neighbors are fixed it passes. The plan runs again on the fixed
+pages, toward black or gray profiles only (`neutral`). Measured on the stored outputs of 8 archives:
+Netorase Apart p19's wine-red hair and DeliHeal p46's red hair back to black, 23 more heads with no
+visible change, nothing worse. Ungated it also fixed toward Gitei's blond profile: blue tints gone
+on some of his heads, but the woman's bob on p6 went slightly blond and his golden p13 paler.
 """
 
 from __future__ import annotations
@@ -89,6 +96,8 @@ BLACK_SHARE = 0.7  # ... when this share of a cover head's hair is
 BLACK_PIXELS = 2000  # cover hair a head needs for that
 BLACK_CHROMA = 6.0  # largest chroma taken from black cover hair (a blue sheen reads black, not navy)
 BLACK_SIMILARITY = 0.68  # own CCIP similarity to the cover head a head needs to skip the neighbor vote
+PASSES = 2  # plan again on the fixed pages: fixed neighbors now support heads the first pass left ...
+NEUTRAL_CHROMA = 8.0  # ... toward black or gray hair only (profile chroma at most this below gray 170)
 
 
 def ccip_crop(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -256,6 +265,14 @@ def black_hair(ycc: np.ndarray, region: np.ndarray, others: list[np.ndarray]) ->
     return chroma * min(1.0, BLACK_CHROMA / size) if size > 0 else chroma
 
 
+def neutral(prof: np.ndarray) -> bool:
+    """Black or gray hair: the profile's chroma is small in the bands below gray 170. Later passes
+    only fix toward such profiles: on Gitei they also pushed the woman's bob toward the blond
+    brother-in-law's profile (5 of 31 labeled heads), and black hair is where Cobra drifts most."""
+    dark = prof[:3][~np.isnan(prof[:3, 0])]
+    return bool(len(dark)) and bool(np.all(np.hypot(dark[:, 0], dark[:, 1]) <= NEUTRAL_CHROMA))
+
+
 def tone_range(tones: list[float]) -> tuple[float, float]:
     q1, med, q3 = np.percentile(tones, [25, 50, 75])
     half = max(TONE_RANGE, 1.5 * (q3 - q1))
@@ -413,25 +430,41 @@ class HairFixer:
         if len(heads) < 2:
             return {}
 
-        todo, profiles = plan(heads, np.stack(covers), black)
-        fixed = {}
-        for index, items in todo.items():
-            page = gray(index)
-            g = np.asarray(page.convert("L"), np.float32)
-            hair = np.unpackbits(hair_masks[index], count=g.size).reshape(g.shape).astype(bool)
-            fixes = []
-            for box, c in items:
-                region = fix_region(hair, g, box)
-                if region.sum() >= MIN_HAIR and (~np.isnan(profiles[c][:, 0])).sum() >= 2:
-                    fixes.append((region, profiles[c]))
-            if fixes:
-                fixed[index] = recolor(colored(index), g, fixes)
+        fixed: dict[int, Image.Image] = {}
+        done: set[tuple[int, Box]] = set()
+        for n in range(PASSES):
+            todo, profiles = plan(heads, np.stack(covers), black)
+            ok = {c for c, p in profiles.items() if n == 0 or neutral(p)}
+            todo = {i: [(b, c) for b, c in items if (i, b) not in done and c in ok] for i, items in todo.items()}
+            todo = {i: items for i, items in todo.items() if items}
+            if not todo:
+                break
+            done |= {(i, b) for i, items in todo.items() for b, _ in items}
+            changed = {}
+            for index, items in todo.items():
+                g = np.asarray(gray(index).convert("L"), np.float32)
+                hair = np.unpackbits(hair_masks[index], count=g.size).reshape(g.shape).astype(bool)
+                fixes = []
+                for box, c in items:
+                    region = fix_region(hair, g, box)
+                    if region.sum() >= MIN_HAIR and (~np.isnan(profiles[c][:, 0])).sum() >= 2:
+                        fixes.append((region, profiles[c]))
+                if fixes:
+                    changed[index] = recolor(fixed[index] if index in fixed else colored(index), g, fixes)
+            fixed.update(changed)
+            for index, image in changed.items():  # the next pass sees the fixed colors
+                g = np.asarray(gray(index).convert("L"), np.float32)
+                hair = np.unpackbits(hair_masks[index], count=g.size).reshape(g.shape).astype(bool)
+                ycc = np.asarray(image.convert("YCbCr"), np.float32)
+                for h in heads:
+                    if h.page == index:
+                        h.bands = band_chroma(ycc, g, hair_region(hair, h.box))
         log.info(
             "Hair fix: %d heads, %d assigned, %d black-haired cover characters, %d fixed on %d pages (%.1fs)",
             len(heads),
             sum(h.character >= 0 for h in heads),
             len(black),
-            sum(len(v) for v in todo.values()),
+            len(done),
             len(fixed),
             time.perf_counter() - t,
         )
