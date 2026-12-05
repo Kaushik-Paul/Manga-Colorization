@@ -119,7 +119,9 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    Characters whose skin is drawn dark get the flat series chroma on the body and no face hint.
    Dark-skinned characters AnimeSeg calls clothes: on pages the WD14 tagger scores for dark skin,
    each head crop is tagged; a dark-skinned head whose face box is mostly one tone grows a body
-   mask over that tone (line art stops it), hinted with the flat series chroma.
+   mask over that tone (line art stops it), hinted with the flat series chroma. On such pages,
+   hands (anime_hand_detection) at a grown head's tone (±25) grow one too, since a hand resting on
+   another character isn't connected to its head.
    No GPU; models load on first use; a failure means no hint.
 1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
    references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
@@ -447,6 +449,19 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     - GPU A/B, then live after deploy (0.6 min for 6 pages): p13 gray → fully brown, p10's gray
       old men and p18's red face brown, p7/p11/p17 still brown, no background leaks. Still wrong:
       the teal body at the bottom of p10, p30 (no tagged head), and his blue hands on p15 and p18.
+    - Hands (2026-12-05, PR #71; page numbers count from 1). Hand boxes (deepghs
+      `anime_hand_detection` `hand_detect_v1.0_s`, OpenRAIL, score ≥ 0.35) grow like a head (inner
+      3/4 of the box as the seed, one hand size around it as the limit), only on pages where a
+      tagged head already grew a mask, and only at that head's seed tone ±25. On all 34 Netorase
+      pages it adds masks on p10, p11, p13 (640 px), p18 and p32, all of them the dark men's hands
+      and arms. Without the head gate it would also take the light old men's hands, drawn in a
+      similar gray tone (p6–p9, seed tones 133–136). GPU A/B (2 pages, ~0.3 min): p10's teal
+      body and blue hands, and p18's blue hand, turned brown; his unhinted legs on p18 went from
+      blue to dark brown-gray; nothing got worse. Not fixed: p15 (its tagged heads fail the seed
+      share, so there is no head tone to match) and p30.
+    - Identity propagation for p30 (CCIP of every head, matched to heads tagged dark elsewhere in
+      the archive, mean of the 3 best ≥ 0.75): not used. It marked the light-skinned old men and
+      walls, not the dark men; CCIP doesn't tell the archive's several bald men apart.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
@@ -574,9 +589,9 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   see Hair drift). The hair fix repairs it only for characters with black hair on the cover;
   black-haired characters who aren't on a cover, or whose cover hair is shared or lit (Gitei),
   stay as Cobra colors them.
-- Skin: the tagged dark-skin hints (PR #63) fixed Netorase p13 and the p10/p18 heads. Left: the
-  teal body at the bottom of p10, p30 (the tagger finds no dark head), and his hands, which come
-  out blue (p15, p18); the flood starts from heads only.
+- Skin: the tagged dark-skin hints (PR #63) and hand floods (PR #71) fixed Netorase p13, p10 and
+  p18. Left: p30 (the tagger finds no dark head) and his hands on p15 (no head on that page passes
+  the seed share, so no tone to match).
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
   `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
   PR.
