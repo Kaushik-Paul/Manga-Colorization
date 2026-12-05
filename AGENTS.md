@@ -607,8 +607,11 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   - Few assigned heads: b6bf97 (136 pages, 10 cover heads) assigns 26 of 416 heads, so the hair
     fix barely runs there; its hair looks fine anyway.
   - Tanned heroines drawn in a light gray tone (166a79, p3, p10, p15) come out light peach while
-    the cover is tan. The page's luminance is kept by design, so only chroma could change; not
-    tried.
+    the cover is tan. Her chroma already matches the cover (p3 face Cb −25, Cr +22; cover −16,
+    +24); only brightness differs (page gray ~220, cover skin ~150), so a fix would have to darken
+    the drawn skin. A hand-masked mock (luma ×0.68, the cover's chroma) matched the cover, but the
+    owner decided not to pursue it (2026-12-05): the light tone comes from the source release.
+    Don't build it.
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
   `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
   PR.
