@@ -539,7 +539,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     visibly (blue bob slightly blond). Own cover similarity doesn't separate them (wrong ones at
     0.67–0.83); an identity-margin gate (< 0.06) removes those three but also five right fixes,
     one of them visible (p89:1 gray → blond). Not changed.
-  - Second pass (2026-12-05, PR #72). Checkpoints are deleted after a job, so this was measured by
+  - Second pass (2026-12-05, PR #71). Checkpoints are deleted after a job, so this was measured by
     running `plan` on the final (already fixed) outputs of 8 archives that ran the current code
     (Netorase bdfa0e, DeliHeal 525134, Gitei c58edf and 5 uploads of 2026-11-30/12-02). A head
     whose neighbors drifted the same way fails the vote; once they are fixed it passes. Netorase
