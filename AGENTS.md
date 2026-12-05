@@ -564,7 +564,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     kept: on a live Netorase job it fixed nothing new. A fixed head still measures off its profile
     (only hair at the head's own tone is recolored; `hair_region` measures all hair touching the
     box), so fixed neighbors don't count as support and pass 2 only re-finds pass-1 heads.
-    Counting pass-1 heads as matching adds one head on Netorase (p19's wine-red hair, the wife).
+    Counting pass-1 heads as matching adds one head on Netorase (p20's wine-red hair, the wife).
     Not shipped: proving it safe needs uncorrected pages of more archives (GPU).
     - Measuring trap: `plan` on a finished archive's pages flags heads the fix already handled
       (6 of Netorase's 7), so it overstates what another pass would do. Replay the real
@@ -598,6 +598,17 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 - Skin: the tagged dark-skin hints (PR #63) and hand floods (PR #72) fixed Netorase p13, p10 and
   p18. Left: p30 (the tagger finds no dark head) and his hands on p15 (no head on that page passes
   the seed share, so no tone to match).
+- Survey of the 12 uploads of 2026-11-30/12-02 (1,328 pages, current pipeline; 2026-12-05, models
+  on scratch CPU Spaces, page numbers from 1) for the issues above:
+  - Black hair drift is rare and mostly mild there. Dark hair with Cr +10 to +25 still reads
+    black. Visibly warm: b6bf97 p30 (the mom brownish); also Netorase p20 (wine red, the re-run).
+  - A missed head keeps the drift: 694fab p25, a black-haired woman whose head is cut off at the
+    panel edge, has dark reddish-brown hair.
+  - Few assigned heads: b6bf97 (136 pages, 10 cover heads) assigns 26 of 416 heads, so the hair
+    fix barely runs there; its hair looks fine anyway.
+  - Tanned heroines drawn in a light gray tone (166a79, p3, p10, p15) come out light peach while
+    the cover is tan. The page's luminance is kept by design, so only chroma could change; not
+    tried.
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
   `main/scripts/benchmark.py` (it predates 2026-11-26). Leave it unless asked; fix it in its own
   PR.
