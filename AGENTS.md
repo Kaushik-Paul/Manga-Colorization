@@ -449,7 +449,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
     - GPU A/B, then live after deploy (0.6 min for 6 pages): p13 gray → fully brown, p10's gray
       old men and p18's red face brown, p7/p11/p17 still brown, no background leaks. Still wrong:
       the teal body at the bottom of p10, p30 (no tagged head), and his blue hands on p15 and p18.
-    - Hands (2026-12-05, PR #71; page numbers count from 1). Hand boxes (deepghs
+    - Hands (2026-12-05, PR #72; page numbers count from 1). Hand boxes (deepghs
       `anime_hand_detection` `hand_detect_v1.0_s`, OpenRAIL, score ≥ 0.35) grow like a head (inner
       3/4 of the box as the seed, one hand size around it as the limit), only on pages where a
       tagged head already grew a mask, and only at that head's seed tone ±25. On all 34 Netorase
@@ -589,7 +589,7 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   see Hair drift). The hair fix repairs it only for characters with black hair on the cover;
   black-haired characters who aren't on a cover, or whose cover hair is shared or lit (Gitei),
   stay as Cobra colors them.
-- Skin: the tagged dark-skin hints (PR #63) and hand floods (PR #71) fixed Netorase p13, p10 and
+- Skin: the tagged dark-skin hints (PR #63) and hand floods (PR #72) fixed Netorase p13, p10 and
   p18. Left: p30 (the tagger finds no dark head) and his hands on p15 (no head on that page passes
   the seed share, so no tone to match).
 - `ruff format` isn't clean in `main/app.py`, `main/colorizer/cobra.py` and
