@@ -133,6 +133,7 @@ footer { display: none !important; }
 .mc-empty { text-align: center; padding: 40px 20px; color: var(--mc-muted); border: 1.5px dashed var(--mc-border); border-radius: 16px; }
 .mc-empty-art { font-size: 40px; margin-bottom: 6px; }
 .mc-empty p { margin: 4px 0; }
+.mc-jobs-more { margin: 2px 0 0; text-align: center; font-size: 12.5px; color: var(--mc-muted); }
 
 /* ---------- library ---------- */
 .mc-lib-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 4px; }
