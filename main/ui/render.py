@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 
 from main.jobs import (
+    ACTIVE,
     CANCELLED,
     DONE,
     FAILED,
@@ -175,8 +176,30 @@ def _ext(name: str) -> str:
     return name.rsplit(".", 1)[-1].upper() if "." in name else "file"
 
 
-def job_list(views: list[JobView], now: float | None = None) -> str:
+ARCHIVES_DAYS = 7  # the Colorize tab lists active jobs plus jobs that finished or stopped this recently
+
+
+def recent_jobs(jobs: list[Job], now: float | None = None) -> list[Job]:
+    """Jobs for the Colorize tab's Archives panel: every active one (queued, running, waiting for
+    quota, ...) and the ones done, paused or failed in the last `ARCHIVES_DAYS` days. Older ones are
+    still in the Library tab while the bucket keeps them."""
+    cutoff = (now or time.time()) - ARCHIVES_DAYS * 86400
+    return [j for j in jobs if j.status in ACTIVE or (j.finished or j.updated or j.created) >= cutoff]
+
+
+def job_list(views: list[JobView], now: float | None = None, hidden: int = 0) -> str:
+    """`hidden`: jobs left out by `recent_jobs`, so the panel can point to the Library tab."""
+    older = (
+        f'<p class="mc-jobs-more">Older archives are in the Library tab ({hidden}).</p>' if hidden else ""
+    )
     if not views:
+        if hidden:
+            return f"""
+<div class="mc-empty">
+  <div class="mc-empty-art">🎨</div>
+  <p><strong>Nothing in the last {ARCHIVES_DAYS} days.</strong></p>
+  <p>Drop a ZIP or CBZ on the left. Older archives are in the Library tab.</p>
+</div>"""
         return """
 <div class="mc-empty">
   <div class="mc-empty-art">🎨</div>
@@ -184,7 +207,7 @@ def job_list(views: list[JobView], now: float | None = None) -> str:
   <p>Drop a ZIP or CBZ on the left. Colored pages (like the cover) guide the colors,
   and the finished archive keeps the exact same name.</p>
 </div>"""
-    return '<div class="mc-jobs">' + "".join(job_card(v, now) for v in views) + "</div>"
+    return '<div class="mc-jobs">' + "".join(job_card(v, now) for v in views) + older + "</div>"
 
 
 def stat_pill(

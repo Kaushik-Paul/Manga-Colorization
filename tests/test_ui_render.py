@@ -1,7 +1,7 @@
 from main import jobs
 from main.jobs import Job, JobOptions
 from main.quota import QuotaSnapshot
-from main.ui.render import JobView, human_bytes, human_duration, job_card, job_list, status_bar
+from main.ui.render import JobView, human_bytes, human_duration, job_card, job_list, recent_jobs, status_bar
 
 
 def _job(**kw) -> Job:
@@ -61,3 +61,27 @@ def test_empty_list_and_status_bar():
 def test_formatters():
     assert human_bytes(512) == "512 B" and human_bytes(3 * 1024**2) == "3.0 MB"
     assert human_duration(59) == "59s" and human_duration(61) == "1m 01s" and human_duration(3700) == "1h 01m"
+
+
+def test_recent_jobs_keeps_active_and_last_week():
+    now, day = 100 * 86400.0, 86400.0
+    old = now - 30 * day
+    keep = [
+        _job(id="run", status=jobs.RUNNING, created=old, updated=old),  # active jobs always show
+        _job(id="wait", status=jobs.WAITING_QUOTA, created=old, updated=old),
+        _job(id="queue", status=jobs.QUEUED, created=old, updated=old),
+        _job(id="done", status=jobs.DONE, created=old, updated=now - day, finished=now - 6 * day),
+        _job(id="paused", status=jobs.CANCELLED, created=old, updated=now - 2 * day),
+    ]
+    drop = [
+        _job(id="done-old", status=jobs.DONE, created=old, updated=old, finished=now - 8 * day),
+        _job(id="failed-old", status=jobs.FAILED, created=old, updated=now - 9 * day),
+    ]
+    assert [j.id for j in recent_jobs(keep + drop, now)] == [j.id for j in keep]
+
+
+def test_job_list_points_to_library_when_older_hidden():
+    assert "Older archives are in the Library tab (3)" in job_list([JobView(_job())], hidden=3)
+    assert "Library tab" not in job_list([JobView(_job())])
+    empty = job_list([], hidden=2)
+    assert "Nothing in the last 7 days" in empty and "No archives yet" not in empty

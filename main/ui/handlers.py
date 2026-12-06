@@ -42,7 +42,7 @@ from main.jobs import (
     Worker,
 )
 from main.quota import HubQuota
-from main.ui.render import JobView, human_duration, job_list, library_list, status_bar
+from main.ui.render import JobView, human_duration, job_list, library_list, recent_jobs, status_bar
 
 log = logging.getLogger("app")
 
@@ -213,18 +213,19 @@ class Handlers:
 
     def _render(self, selected: str | None) -> tuple[str, str]:
         jobs = self.s.store.list()
+        shown = recent_jobs(jobs)
         views = [
             JobView(j, eta_seconds=self._eta(j),
                     download_url=self._download_url(j) if j.status == DONE or j.partial_pages else None,
                     selected=j.id == selected)
-            for j in jobs
+            for j in shown
         ]  # fmt: skip
         # Page polls only re-read the quota every 5 min; the worker refreshes it around jobs.
         stats = status_bar(
             self.s.quota.snapshot(max_age=300), self.s.quota_reserve_s, self._storage_bytes(),
             STORAGE_FREE_TIER_BYTES, _worker_state(jobs),
         )  # fmt: skip
-        return job_list(views), stats
+        return job_list(views, hidden=len(jobs) - len(shown)), stats
 
     def _ensure_local(self, job_id: str, name: str, status: str | None) -> Path:
         """Workspace with the source archive and colored pages (re-downloaded after a restart).
