@@ -150,9 +150,31 @@ footer { display: none !important; }
 .mc-login-error p { color: var(--mc-bad) !important; text-align: center; margin: 4px 0 0; font-size: 13px; }
 .mc-note, .mc-note * { color: var(--mc-muted) !important; font-size: 12.5px !important; }
 .mc-note strong { color: var(--mc-text) !important; }
-.mc-preview-head { align-items: flex-start !important; }
 .mc-note p { margin: 0; }
 
+/* ---------- preview drawer ---------- */
+/* Pinned to the visible part of the page: --mc-view-top/-h come from the script in HEAD, since on
+   huggingface.co the app is an iframe as tall as its content, where 100vh is the whole page. */
+#mc-preview { position: fixed !important; z-index: 1000; right: 0; top: var(--mc-view-top, 0px);
+  height: var(--mc-view-h, 100vh); width: min(1040px, 64vw) !important; max-width: none !important;
+  margin: 0 !important; overflow-y: auto; border-radius: 18px 0 0 18px !important; flex-wrap: nowrap !important;
+  box-shadow: -24px 0 60px -16px rgba(0, 0, 0, .45) !important; animation: mc-drawer-in .2s ease-out; }
+@keyframes mc-drawer-in { from { transform: translateX(40px); opacity: 0; } }
+.mc-preview-head { align-items: flex-start !important; flex: none !important; }
+.mc-preview-body { flex: 1 1 auto !important; min-height: 0; }
+#mc-preview-gallery, #mc-preview-slider { height: calc(var(--mc-view-h, 100vh) - 150px) !important; min-height: 320px; }
+#mc-preview-gallery .gallery-container, #mc-preview-gallery .grid-wrap, #mc-preview-slider .image-container {
+  height: 100% !important; max-height: none !important; }
+#mc-preview-slider .content img { max-height: 100% !important; }
+
+@media (max-width: 900px) {
+  #mc-preview { left: 0; width: auto !important; border-radius: 0 !important; }
+  .mc-preview-body { flex-direction: column !important; flex-wrap: nowrap !important; }
+  #mc-preview-slider, #mc-preview-gallery { flex: none !important; }
+  #mc-preview-slider { order: -1; height: calc(var(--mc-view-h, 100vh) * .62) !important; min-height: 300px; }
+  #mc-preview-gallery { height: auto !important; min-height: 0; }
+  #mc-preview-gallery .grid-wrap { height: calc(var(--mc-view-h, 100vh) * .45) !important; }
+}
 @media (max-width: 760px) {
   .mc-header { flex-direction: column; align-items: flex-start; }
 }
@@ -166,7 +188,17 @@ footer { display: none !important; }
 #    Children with `data-key` (job cards, stat pills) are matched by key, the rest by position.
 # 2. Job-card buttons are plain HTML; one delegated listener forwards a click to a hidden
 #    Gradio textbox + button, after an optional confirm().
+# 3. The preview drawer's position (see the comment in the script) and the page shift beside it.
 HEAD = """
+<style>
+/* Wide screens: the page moves left of the preview drawer, so the list stays in view and another
+   Preview click switches archives. Here, not in CSS: Gradio prefixes rules inside @media blocks
+   with `.gradio-container .contain`, which a body selector can't match. */
+@media (min-width: 901px) {
+  body:has(#mc-preview) .gradio-container { max-width: calc(100vw - min(1040px, 64vw)) !important;
+    margin: 0 !important; }
+}
+</style>
 <script>
 (() => {
   const patch = (a, b) => {
@@ -217,6 +249,54 @@ HEAD = """
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
   };
+  // 3. The visible part of the page, for the preview drawer (`--mc-view-top`, `--mc-view-h`). On
+  //    huggingface.co the app is an iframe that HF makes as tall as the content, so the page never
+  //    scrolls itself and 100vh is the whole page. Thin stripes over the page report how much of
+  //    each is on screen (IntersectionObserver measures against the top window's viewport, even
+  //    across origins); the union is the visible band. Without the iframe it is just the viewport.
+  const root = document.documentElement.style;
+  const stripes = new Map();
+  let layer = null, observer = null;
+  const updateView = () => {
+    let top = Infinity, bottom = -Infinity;
+    for (const r of stripes.values()) if (r) { top = Math.min(top, r.top); bottom = Math.max(bottom, r.bottom); }
+    if (bottom - top < 80) return;
+    root.setProperty("--mc-view-top", Math.round(top) + "px");
+    root.setProperty("--mc-view-h", Math.round(bottom - top) + "px");
+  };
+  const buildStripes = () => {
+    if (observer) observer.disconnect();
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.setAttribute("aria-hidden", "true");
+      layer.style.cssText = "position:fixed;inset:0;pointer-events:none;opacity:0;z-index:-1;overflow:hidden";
+      document.body.appendChild(layer);
+    }
+    layer.replaceChildren();
+    stripes.clear();
+    observer = new IntersectionObserver((entries) => {
+      for (const e of entries) stripes.set(e.target, e.isIntersecting ? e.intersectionRect : null);
+      updateView();
+    }, { threshold: Array.from({ length: 21 }, (_, i) => i / 20) });
+    const step = 40;
+    for (let y = 0; y < window.innerHeight; y += step) {
+      const s = document.createElement("div");
+      s.style.cssText = `position:absolute;left:0;width:1px;top:${y}px;height:${step}px`;
+      layer.appendChild(s);
+      observer.observe(s);
+    }
+  };
+  let lastHeight = 0;
+  const onResize = () => {
+    if (Math.abs(window.innerHeight - lastHeight) < 4) return;
+    lastHeight = window.innerHeight;
+    buildStripes();
+  };
+  const startView = () => { onResize(); window.addEventListener("resize", onResize); };
+  if (document.body) startView(); else document.addEventListener("DOMContentLoaded", startView);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") document.querySelector("#mc-preview-close")?.click();
+  });
   document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-job-action]");
     if (!button) return;
