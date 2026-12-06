@@ -214,6 +214,8 @@ html.mc-split .gradio-container { position: fixed !important; top: 0; bottom: 0;
 #mc-resize:hover::after, #mc-resize:focus-visible::after, html.mc-dragging #mc-resize::after {
   opacity: 1; background: var(--mc-accent); }
 html.mc-dragging, html.mc-dragging * { cursor: col-resize !important; user-select: none !important; }
+/* On the direct *.hf.space URL, HF's floating Space badge sits over the drawer's Close button. */
+html.mc-split #huggingface-space-header { display: none !important; }
 </style>
 <script>
 (() => {
