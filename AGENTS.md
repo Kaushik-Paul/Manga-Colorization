@@ -263,13 +263,20 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 - Job status `cancelled` is shown as **Paused**: Pause keeps every checkpoint, Resume continues.
   Deleting is the only way to drop a job. "Download so far" (`Worker.package_partial`) writes to
   the final archive's key and sets `Job.partial_pages`; finishing the job overwrites it.
-- The preview (`#mc-preview`) is a drawer fixed to the right edge, serving both tabs; on wide
-  screens the page moves left beside it, below 900 px it is a full-screen sheet. Escape closes it.
-  On huggingface.co the app is an iframe HF sizes to the content, so `100vh` and `position: fixed`
-  alone would span the whole page: `ui/assets.py:HEAD` measures the visible band with
-  IntersectionObserver stripes and sets `--mc-view-top`/`--mc-view-h`. Check drawer changes in a
-  cross-origin, content-height iframe too. Gradio prefixes custom CSS inside `@media` with
-  `.gradio-container .contain`, so rules with `body` selectors go in `HEAD`'s `<style>`.
+- The preview (`#mc-preview`) is a drawer fixed to the right edge, serving both tabs; below 900 px
+  it is a full-screen sheet. Escape closes it. On wide screens its left edge drags to resize it
+  (at least 600 px, leaving 340 px for the page; kept in localStorage, double-click resets).
+- While the preview is open (`html.mc-split`, `ui/assets.py:HEAD`), the page scrolls in its own
+  fixed box beside it, never the window. Reason: on huggingface.co the app is an iframe that HF's
+  iframe-resizer makes as tall as the content, so HF's page scrolls, and a fixed drawer rode along
+  and jumped back after every scroll (tracking the scroll from inside lags, whatever the method).
+  In split mode the script asks iframe-resizer (`window.parentIFrame.size`) for 1 px, which HF
+  stretches to fill the window, so HF's page has nothing to scroll; Gradio's own size reports are
+  held back until it closes, and then HF's page is scrolled (`scrollToOffset`) back to the list.
+  Test drawer changes in a cross-origin wrapper like HF's: iframe-resizer 4.3.1's parent script,
+  a 50 px header, the iframe as a `flex-grow` child of a `min-height: 100dvh` column.
+- Gradio prefixes custom CSS inside `@media` with `.gradio-container .contain`, so rules for
+  elements outside it (`html`, `body`, the page box, `#mc-resize`) go in `HEAD`'s `<style>`.
 - The Colorize tab's Archives panel lists active jobs plus jobs done, paused or failed in the last
   7 days (`ui/render.py:recent_jobs`); older ones are only in the Library tab.
 - Library items open the preview with
