@@ -105,19 +105,24 @@ def build_ui(services: Services, register_apis: Callable[[], None] | None = None
                     with gr.Column(elem_classes="mc-panel"):
                         library_html = gr.HTML()
 
-            # Below the tabs, so a preview opened from either tab shows under it.
-            with gr.Column(visible=False, elem_classes="mc-panel") as preview_view:
+            # A drawer fixed to the right edge (a full-screen sheet on phones, see `assets.CSS`), so it
+            # opens beside the list in either tab instead of below it, with no scrolling and no
+            # change to the page's width. The list stays usable: another Preview switches archives.
+            with gr.Column(visible=False, elem_id="mc-preview", elem_classes="mc-panel") as preview_view:
                 with gr.Row(equal_height=False, elem_classes="mc-preview-head"):
                     preview_title = gr.HTML()
-                    close_btn = gr.Button("Close", size="sm", variant="secondary", scale=0, min_width=80)
-                with gr.Row(equal_height=False):
+                    close_btn = gr.Button(
+                        "Close", size="sm", variant="secondary", scale=0, min_width=80, elem_id="mc-preview-close"
+                    )
+                with gr.Row(equal_height=False, elem_classes="mc-preview-body"):
                     gallery = gr.Gallery(
-                        show_label=False, columns=3, height=560, allow_preview=False,
-                        object_fit="contain", scale=3, min_width=280,
+                        show_label=False, columns=2, height=560, allow_preview=False, object_fit="contain",
+                        scale=2, min_width=220, elem_id="mc-preview-gallery",
                     )  # fmt: skip
                     slider = gr.ImageSlider(
-                        label="Original / colored", height=560, scale=2, type="pil", min_width=280
-                    )
+                        label="Original / colored", height=560, scale=3, type="pil", min_width=280,
+                        elem_id="mc-preview-slider",
+                    )  # fmt: skip
 
             # Job-card buttons (HTML) talk to these through the page script in assets.HEAD.
             action_box = gr.Textbox(elem_id="mc-action", elem_classes="mc-hidden", show_label=False)
