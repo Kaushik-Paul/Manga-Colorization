@@ -167,6 +167,9 @@ footer { display: none !important; }
   height: 100% !important; max-height: none !important; }
 #mc-preview-slider .content img { max-height: 100% !important; }
 #mc-preview-gallery .grid-container { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+/* Scrolling still works by wheel, touch and keys; the bars only took space. */
+#mc-preview, #mc-preview-gallery .grid-wrap { scrollbar-width: none; }
+#mc-preview::-webkit-scrollbar, #mc-preview-gallery .grid-wrap::-webkit-scrollbar { display: none; }
 
 @media (max-width: 900px) {
   #mc-preview { left: 0; width: auto !important; border-radius: 0 !important; }
@@ -203,6 +206,8 @@ HEAD = """
    view, another Preview click switches archives, and nothing scrolls the window (see the script). */
 html.mc-split .gradio-container { position: fixed !important; top: 0; bottom: 0; left: 0; right: var(--mc-dw);
   max-width: none !important; margin: 0 !important; overflow-y: auto !important; overscroll-behavior: contain; }
+html.mc-split .gradio-container { scrollbar-width: none; }
+html.mc-split .gradio-container::-webkit-scrollbar { display: none; }
 #mc-resize { display: none; }
 @media (max-width: 900px) { html.mc-split .gradio-container { right: 0; } }
 @media (min-width: 901px) {
