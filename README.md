@@ -10,7 +10,7 @@ characters keep their hair and outfit colors across pages.
 It runs on a Hugging Face ZeroGPU Space (PRO quota, about 2.9 GPU-seconds per page, so roughly
 600–700 pages a day) with Google Cloud Storage for uploads, results and job state. Nothing
 costs money beyond the HF PRO subscription and the GCS free tier. The model is
-[Cobra](https://github.com/zhuang2002/Cobra) (Apache-2.0); [AGENTS.md](AGENTS.md) summarizes the
+[Cobra](https://github.com/zhuang2002/Cobra) (Apache-2.0); [QUALITY.md](QUALITY.md) records the
 model choice and the quality and speed decisions.
 
 ## Using the app
@@ -124,7 +124,8 @@ manga-colorization/
 │   ├── vendor/diffusers/       # Cobra's diffusers fork (Apache-2.0)
 │   └── scripts/                # deploy, benchmark, compare, ui_dev
 ├── tests/                      # pytest (CPU only, no model)
-└── AGENTS.md                   # Guide for coding agents (CLAUDE.md imports it)
+├── AGENTS.md                   # Guide for coding agents (CLAUDE.md imports it)
+└── QUALITY.md                  # Quality and speed experiments: what was tried and why
 ```
 
 ## Development
