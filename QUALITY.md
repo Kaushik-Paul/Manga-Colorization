@@ -200,6 +200,26 @@ Read the part you need before a quality change or experiment, and add new findin
     - Identity propagation for p30 (CCIP of every head, matched to heads tagged dark elsewhere in
       the archive, mean of the 3 best ≥ 0.75): not used. It marked the light-skinned old men and
       walls, not the dark men; CCIP doesn't tell the archive's several bald men apart.
+- **Skin hints on tight clothes (2026-12-12; page numbers from 1):** a survey of the four newest
+  uploads (7e77e4, 410d49, 84bfce, 59dad8) found the main visible defect is garment color drift
+  between pages. 410d49's pink cover dress comes out tan on p9 and p17, and gray elsewhere.
+  84bfce's cover jeans come out gray, red, brown or blue.
+  - Probe A/B, hints on vs off (11 pages, ~1 GPU min): the hints cause the tan dress (410d49 p9,
+    p17) and the red jeans on 84bfce p12. Without hints those are gray or gray-blue, never the
+    cover's pink. The other jeans colors are the same either way, so that drift is Cobra's.
+  - Cause: AnimeSeg labels the dress straps over the breasts as skin, inside a bare `boob` box.
+    The dress is drawn at gray ~170, her skin at ~245, and her lit face at ~248.
+  - Tone gate (drop warm body-hint pixels darker than the page's median lit face − 30): not
+    shipped. It removed the dress from the hint (p17 kept 41 %, p9 74 %), but p17's dress stayed
+    tan: the face and arm hints alone still spread to it. p9 improved only a little. It also cut
+    real skin: de8057 p33's woman in a darker-lit panel (−25 %), Netorase p7's shaded torso
+    (−39 %). Page-wide tone can't tell clothes from lighting.
+  - Tool: `/skin_hint_inputs` (PR #84, CPU only) returns each page's AnimeSeg labels, boxes and
+    tagged dark bodies. `skin_hints.hint_mask` rebuilds the worker's hint from them exactly, so hint
+    gates can be tuned offline. Hints built that way go to the probe as `hint_files`.
+  - AnimeSeg separates clothes well (class 10). A garment fix like the hair fix (CCIP identity per
+    head, clothes chroma profile per gray band, cover anchor) looks feasible. Outfit changes between
+    scenes are the main risk.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
