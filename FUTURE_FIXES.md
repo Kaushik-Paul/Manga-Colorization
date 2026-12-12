@@ -22,6 +22,8 @@ Same ZIP (`20261206-163822-d1d85f`), 45 grayscale pages, 3 color references, bat
 Worker time fell **25.1%**. Runs on different days cannot isolate the cache's contribution.
 All 48 images and the extra file matched byte for byte, with identical names and order.
 Repeat these checks for speed changes and compare actual Hub charges under the same settings.
+This baseline predates the clothes fix ([PR #88](https://github.com/Kaushik-Paul/Manga-Colorization/pull/88)),
+which adds CPU time to the pass after a job: hair and clothes together took 51.7 s for Shinkansen's 66 pages.
 
 ## CPU experiments · untested
 
@@ -31,8 +33,8 @@ Repeat these checks for speed changes and compare actual Hub charges under the s
 2. **Prepare the next batch's skin hints during the current GPU call.** Hints took 91.6 s
    across three batches. Only later batches can overlap. Preserve the job's cache across threads,
    cancellation, checkpoints and quota checks. Measure peak RAM and keep one GPU call in flight.
-3. **Check double encoding.** Hair correction re-encodes changed JPEG/WebP pages. Inspect text
-   and screentones outside the hair. Only test temporary lossless intermediates if damage is
+3. **Check double encoding.** The hair and clothes fixes re-encode changed JPEG/WebP pages.
+   Inspect text and screentones outside the fixed regions. Only test temporary lossless intermediates if damage is
    visible. Measure disk use, CPU time and output size, and preserve resume behavior.
 
 ## Quality watchlist
