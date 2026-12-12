@@ -218,6 +218,35 @@ def colorize_pages(
     return files, json.dumps(report, indent=2)
 
 
+def skin_hint_inputs(page_files, reference_files, api_key=""):
+    """API: /skin_hint_inputs. CPU only, no GPU quota. Per page, what `SkinHinter.hint` builds the
+    hint from, so gates can be tuned offline with `skin_hints.hint_mask`: `<stem>_labels.png`
+    (AnimeSeg class per pixel), `<stem>_dark.png` (tagged dark bodies, 0/255) and `<stem>_hint.png`
+    (the hint the worker would use, if any). The JSON report holds the boxes per page and the
+    job's skin color from `reference_files`."""
+    if not auth.verify_internal(api_key):
+        raise gr.Error("Unauthorized.")
+    pages, refs = _open(page_files), _open(reference_files)
+    if not pages or len(pages) > settings.max_pages_per_call:
+        raise gr.Error(f"Upload 1 to {settings.max_pages_per_call} pages.")
+    hinter = get_skin_hinter()
+    color = hinter.skin_color([r for _, r in refs])
+    out_dir = Path(tempfile.mkdtemp(prefix="skin_inputs_"))
+    files, report = [], {"flat": list(color.flat), "ramp": color.ramp.tolist(), "pages": {}}
+    for name, img in pages:
+        stem, rgb = Path(name).stem, img.convert("RGB")
+        boxes, labels, dark = hinter.inputs(rgb)
+        Image.fromarray(labels).save(out_dir / f"{stem}_labels.png")
+        Image.fromarray(dark.astype("uint8") * 255).save(out_dir / f"{stem}_dark.png")
+        files += [str(out_dir / f"{stem}_labels.png"), str(out_dir / f"{stem}_dark.png")]
+        hint = hinter.hint(rgb, color)
+        if hint is not None:
+            hint.save(out_dir / f"{stem}_hint.png")
+            files.append(str(out_dir / f"{stem}_hint.png"))
+        report["pages"][name] = [[int(v) for v in b[:4]] + [b[4], round(float(b[5]), 3)] for b in boxes]
+    return files, json.dumps(report)
+
+
 def register(gpu_concurrency_id: str) -> None:
     """Hidden components + endpoint, inside the caller's `gr.Blocks` context."""
     with gr.Column(visible=False):
@@ -245,6 +274,20 @@ def register(gpu_concurrency_id: str) -> None:
         files = gr.File(file_count="multiple")
         report = gr.Textbox()
         run = gr.Button()
+    with gr.Column(visible=False):
+        hint_pages = gr.File(file_count="multiple")
+        hint_refs = gr.File(file_count="multiple")
+        hint_key = gr.Textbox()
+        hint_out = gr.File(file_count="multiple")
+        hint_report = gr.Textbox()
+        hint_run = gr.Button()
+    hint_run.click(
+        skin_hint_inputs,
+        inputs=[hint_pages, hint_refs, hint_key],
+        outputs=[hint_out, hint_report],
+        api_name="skin_hint_inputs",
+        concurrency_limit=1,
+    )
     run.click(
         colorize_pages,
         inputs=[
