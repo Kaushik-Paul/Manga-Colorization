@@ -200,6 +200,43 @@ Read the part you need before a quality change or experiment, and add new findin
     - Identity propagation for p30 (CCIP of every head, matched to heads tagged dark elsewhere in
       the archive, mean of the 3 best ≥ 0.75): not used. It marked the light-skinned old men and
       walls, not the dark men; CCIP doesn't tell the archive's several bald men apart.
+- **Clothes fix (2026-12-12; page numbers from 1):** `colorizer/clothes.py`, in the hair fix's
+  CPU pass, no GPU. Tuned offline on `/identity_inputs` (PR #86) data for seven archives, replaying
+  the production module on the stored colored pages. CPU: ~5–17 s per archive (35–85 pages).
+  - Fixed: 410d49 p9, 10, 14, 15, 17, 22, 82, 83, 84 (tan, gray, blue halter dress → the cover's
+    pink); 84bfce p5, 24, 75 (gray, teal jeans → blue); Shinkansen 432f8b p5, 7, 8, 12, 20, 23, 24,
+    28, 30, 35, 40, 43 (green, olive, khaki, red-brown, gray dress → the cover's slate navy).
+  - Unchanged by design: 7e77e4 (cover shows underwear only), 59dad8 (black cover top: neutral, no
+    anchor), 50e2b5 (no page region far from the cover's blue), aab768 (see below).
+  - Worse: 432f8b p35, a gray object AnimeSeg labels clothes below her head turns slate. 410d49
+    p83, the left figure keeps a gray skirt under the fixed top (two-tone, small).
+  - Missed: 84bfce p12 (red jeans; the pose puts the head beside them, not above), p14 (orange
+    tee); 432f8b p22 (no head assigned).
+  - What each guard fixed while tuning:
+    - Cover heads at CCIP ≥ 0.75 form one character, assigned on mean features: page heads went
+      to the wrong cover head of the same woman.
+    - Chroma clusters, not luma peaks, split an outfit; k-means++ (best of 3), because
+      farthest-point seeding didn't split 84bfce's tee and jeans. `CLUSTER_GAP` 10, not 15: at 15
+      aab768's green apron (chroma 14 from neutral) merged with the white sweater into one
+      "garment" spanning luma 70–255 that claimed any gray clothes.
+    - Each line-cut piece votes by median gray for exactly one garment; ambiguous pieces and
+      neutral garments' tones are left alone (a tee's shadow had turned blue).
+    - Whole pieces or none (a pair of pants half recolored); body area cut at panel gutters (a
+      cushion in the next panel); head boxes excluded (necks turned gray); a hair-tone gate
+      (another character's clothes).
+    - Calibration: 432f8b's cover draws the navy dress at luma 43–81, the pages at 130–160, so
+      nothing matched. The garment's range moves to the area-weighted median gray of pieces Cobra
+      already colored like it (≥ 3 pieces). Duplicate garments from several covers of one
+      character are merged first, or every piece was ambiguous.
+    - Same hue (within 30°, ≥ half the chroma) is no drift: 432f8b p13, 27, 41 had a brighter blue
+      dress that turned duller slate on part of it only (two-tone).
+    - A character claiming > 70 % of all page heads is dropped. In aab768 (one cover woman) CCIP
+      put the man in glasses at 0.69–0.81 against her 0.75–0.88, so his gray jacket (p14) and red
+      hoodie (p21) turned apron green. Other archives' characters claim 40–56 %. No similarity
+      threshold works: good fixes elsewhere sit at 0.66–0.85.
+  - Rejected while tuning: a line cut of the seed instead of `panel_cut` (broke the tee–jeans
+    link); skipping a region when same-colored clothes continue across its outline (dropped 11 good
+    fixes and still let p27 through).
 - **Skin hints on tight clothes (2026-12-12; page numbers from 1):** a survey of the four newest
   uploads (7e77e4, 410d49, 84bfce, 59dad8) found the main visible defect is garment color drift
   between pages. 410d49's pink cover dress comes out tan on p9 and p17, and gray elsewhere.

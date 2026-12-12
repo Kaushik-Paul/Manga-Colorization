@@ -79,6 +79,7 @@ class JobOptions:
     palette_guard: bool = True  # tone down green/cyan/blue on characters that the colored pages don't have
     skin_hints: bool = True  # color hints on bare skin (main/colorizer/skin_hints.py; CPU only)
     hair_fix: bool = True  # hair back to its character's usual color after the job (main/colorizer/hair.py; CPU)
+    clothes_fix: bool = True  # garments back to their cover colors after the job (main/colorizer/clothes.py; CPU)
 
 
 @dataclass
@@ -168,6 +169,8 @@ class HairFixer(Protocol):
         gray: Callable[[int], Image.Image],
         colored: Callable[[int], Image.Image],
         references: list[Image.Image],
+        hair: bool = True,
+        clothes: bool = True,
     ) -> dict[int, Image.Image]: ...
 
 
@@ -553,7 +556,8 @@ class Worker:
     def _run_job(self, job_id: str) -> None:
         try:
             job = self.store.get(job_id)
-            reuse = self.skin_hinter and self.hair_fixer and job.options.skin_hints and job.options.hair_fix
+            fixes = job.options.hair_fix or job.options.clothes_fix
+            reuse = self.skin_hinter and self.hair_fixer and job.options.skin_hints and fixes
             with reuse_labels() if reuse else nullcontext():
                 self._run(job_id)
         except Cancelled:
@@ -662,8 +666,8 @@ class Worker:
         self._check_cancel(job_id)
         if self.budget:
             self.budget.save()
-        if self.hair_fixer is not None and job.options.hair_fix and color:
-            store.update(job_id, message="Fixing hair colors")
+        if self.hair_fixer is not None and (job.options.hair_fix or job.options.clothes_fix) and color:
+            store.update(job_id, message="Fixing hair and clothes colors")
             self._fix_hair(job, gray, color, by_index, taken, set(failed))
         store.update(job_id, persist=True, status=PACKAGING, message="Building the colored archive")
         size = self._package(job, source, by_index)
@@ -829,7 +833,7 @@ class Worker:
         taken: set[str],
         failed: set[str],
     ) -> None:
-        """Hair drift fix over the finished pages (CPU only). Changed pages are re-encoded in
+        """Hair and clothes drift fix over the finished pages (CPU only). Changed pages are re-encoded in
         place; the checkpoints keep the uncorrected pages, so a resume runs the fix again."""
         pages = [i for i in gray if by_index[i].name not in failed and self._page_file(job, i) is not None]
         references = [by_index[i].open().convert("RGB") for i in color[:MAX_SERIES_REFERENCES]]
@@ -838,6 +842,8 @@ class Worker:
             gray=lambda i: by_index[i].open(),
             colored=lambda i: Image.open(self._page_file(job, i)).convert("RGB"),
             references=references,
+            hair=job.options.hair_fix,
+            clothes=job.options.clothes_fix,
         )
         for index, image in fixed.items():
             old = self._page_file(job, index)
