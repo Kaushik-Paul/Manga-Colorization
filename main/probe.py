@@ -25,7 +25,7 @@ from main.colorizer.postprocess import (
     reference_palette,
     restore_original_detail,
 )
-from main.colorizer.skin_hints import get_skin_hinter
+from main.colorizer.skin_hints import HEAD_SCORE, get_skin_hinter
 from main.config import settings
 from main.gpu import (
     BACKEND,
@@ -247,6 +247,40 @@ def skin_hint_inputs(page_files, reference_files, api_key=""):
     return files, json.dumps(report)
 
 
+def identity_inputs(page_files, reference_files, api_key=""):
+    """API: /identity_inputs. CPU only, no GPU quota. What the hair fix sees, for tuning job-level
+    fixes offline: per image, the heads (`anime_head_detection`) with their CCIP features (page
+    heads from the gray page with `hair.ccip_crop`, reference heads from the colored page's box,
+    as `HairFixer` does) and `<stem>_labels.png` (AnimeSeg class per pixel; references get a
+    `ref_` prefix). Pages are optional, so the references can be sent once per job."""
+    from main.colorizer.hair import HairFixer, ccip_crop
+
+    if not auth.verify_internal(api_key):
+        raise gr.Error("Unauthorized.")
+    pages, refs = _open(page_files), _open(reference_files)
+    if len(pages) + len(refs) == 0 or len(pages) > settings.max_pages_per_call:
+        raise gr.Error(f"Upload up to {settings.max_pages_per_call} pages.")
+    heads_model, segmenter, ccip = HairFixer(get_skin_hinter())._models()
+    out_dir = Path(tempfile.mkdtemp(prefix="identity_inputs_"))
+    files, report = [], {"pages": {}, "refs": {}}
+    for kind, items in (("refs", refs), ("pages", pages)):
+        for name, img in items:
+            rgb = img.convert("RGB")
+            src = rgb if kind == "refs" else img.convert("L").convert("RGB")
+            heads = []
+            for box in heads_model.detect(rgb, conf=HEAD_SCORE):
+                if box[4] != "head":
+                    continue
+                crop = tuple(int(v) for v in box[:4]) if kind == "refs" else ccip_crop(box, rgb.size)
+                feature = ccip.feature(src.crop(crop))
+                heads.append({"box": [round(float(v), 1) for v in box[:4]], "feature": feature.round(5).tolist()})
+            report[kind][name] = heads
+            path = out_dir / f"{'ref_' if kind == 'refs' else ''}{Path(name).stem}_labels.png"
+            Image.fromarray(segmenter.labels(rgb)).save(path)
+            files.append(str(path))
+    return files, json.dumps(report)
+
+
 def register(gpu_concurrency_id: str) -> None:
     """Hidden components + endpoint, inside the caller's `gr.Blocks` context."""
     with gr.Column(visible=False):
@@ -286,6 +320,20 @@ def register(gpu_concurrency_id: str) -> None:
         inputs=[hint_pages, hint_refs, hint_key],
         outputs=[hint_out, hint_report],
         api_name="skin_hint_inputs",
+        concurrency_limit=1,
+    )
+    with gr.Column(visible=False):
+        id_pages = gr.File(file_count="multiple")
+        id_refs = gr.File(file_count="multiple")
+        id_key = gr.Textbox()
+        id_out = gr.File(file_count="multiple")
+        id_report = gr.Textbox()
+        id_run = gr.Button()
+    id_run.click(
+        identity_inputs,
+        inputs=[id_pages, id_refs, id_key],
+        outputs=[id_out, id_report],
+        api_name="identity_inputs",
         concurrency_limit=1,
     )
     run.click(
