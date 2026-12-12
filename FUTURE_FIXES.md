@@ -1,6 +1,7 @@
 # Future fixes
 
-**Next step:** Time duplicate head detection on the Space CPU. No urgent quality issues.
+**Next step:** Check the clothes fix on the next real uploads (Space log: "clothes fixed on N
+pages"). Then time duplicate head detection on the Space CPU.
 Read [AGENTS.md](AGENTS.md) for operating rules and [QUALITY.md](QUALITY.md) for past experiments.
 
 **GPU budget:** 40 minutes/day shared across Spaces. Keep the 3-minute reserve. Check live
@@ -48,7 +49,8 @@ Revisit if new uploads show visible defects. IDs are job suffixes. Pages start a
 | Wrong character | Gitei `fb6c94` p6:1, p17 | Test neighbor agreement on identity. Preserve the correct fix on p89:1. |
 | Too few assigned heads | `b6bf97`, 26 of 416 assigned | Looks fine. Keep the 15-head minimum. |
 | Tan spills onto cap or hair | `2eb818` | Act only if the spill visibly changes colors. |
-| Garment color drift | `410d49` p9, p17 tan dress (cover pink). `84bfce` jeans gray, red or brown (p5, 10, 16) | Skin hints cause the tan dress and the red jeans on p12. Cobra causes the rest. A tone gate on hints was rejected (`QUALITY.md`). Candidate: a clothes fix like the hair fix (AnimeSeg class 10, CCIP identity, cover anchor). Watch for outfit changes. |
+| Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix misses heads beside their clothes and unassigned heads. Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
+| One cover character claims most heads | `aab768`: clothes fix off for her | CCIP can't tell this artist's cast apart. A second identity signal (glasses, hair length) could bring the fix back. |
 
 For hair tests, replay `HairFixer.fix` on uncorrected pages. Gitei's 288 identity labels are in
 `manga_testing/notes/gitei_head_labels.json`. Bucket jobs expire after 30 days.

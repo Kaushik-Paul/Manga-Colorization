@@ -46,6 +46,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -359,26 +360,33 @@ class HairFixer:
         gray: Callable[[int], Image.Image],
         colored: Callable[[int], Image.Image],
         references: list[Image.Image],
+        hair: bool = True,
+        clothes: bool = True,
     ) -> dict[int, Image.Image]:
-        """Corrected pages by index (only pages that changed). Never raises: errors mean no fix."""
+        """Corrected pages by index (only pages that changed): hair, and with `clothes` garments
+        (`main/colorizer/clothes.py`), from one pass over the heads. Never raises: errors mean no fix."""
         try:
-            return self._fix(list(pages), gray, colored, references)
+            return self._fix(list(pages), gray, colored, references, hair, clothes)
         except Exception as exc:
             log.warning("Hair fix skipped: %s", exc)
             return {}
 
-    def _fix(self, pages, gray, colored, references) -> dict[int, Image.Image]:
+    def _fix(self, pages, gray, colored, references, do_hair=True, do_clothes=True) -> dict[int, Image.Image]:
+        from main.colorizer import clothes as C
+
         t = time.perf_counter()
         heads_model, segmenter, ccip = self._models()
-        covers, black = [], {}
+        covers, black, garments = [], {}, []
         for ref in references:
             rgb = ref.convert("RGB")
             boxes = [b for b in heads_model.detect(rgb, conf=HEAD_SCORE) if b[4] == "head"]
             if not boxes:
                 continue
-            ref_hair = segmenter.labels(rgb) == SEG_HAIR
+            ref_labels = segmenter.labels(rgb)
+            ref_hair = ref_labels == SEG_HAIR
             ycc = np.asarray(rgb.convert("YCbCr"), np.float32)
             regions = [hair_region(ref_hair, box) for box in boxes]
+            garments += C.cover_garments(ref_labels, ycc, boxes) if do_clothes else [[] for _ in boxes]
             for i, box in enumerate(boxes):
                 chroma = black_hair(ycc, regions[i], regions[:i] + regions[i + 1 :])
                 if chroma is not None:
@@ -386,8 +394,11 @@ class HairFixer:
                 covers.append(ccip.feature(rgb.crop(tuple(int(v) for v in box[:4]))))
         if not covers:
             return {}
+        do_clothes = do_clothes and any(g.anchor for gs in garments for g in gs)
         heads: list[_Head] = []
         hair_masks: dict[int, np.ndarray] = {}
+        packed_labels: dict[int, bytes] = {}
+        hair_tones: list[float | None] = []
         for index in pages:
             page = gray(index)
             boxes = [b for b in heads_model.detect(page.convert("RGB"), conf=HEAD_SCORE) if b[4] == "head"]
@@ -395,6 +406,8 @@ class HairFixer:
                 continue
             g = np.asarray(page.convert("L"), np.float32)
             labels = segmenter.labels(page.convert("RGB"))
+            if do_clothes:
+                packed_labels[index] = zlib.compress(labels.tobytes(), 1)
             hair = labels == SEG_HAIR
             skin = np.isin(labels, SEG_SKIN_FACE)
             ycc = np.asarray(colored(index).convert("YCbCr"), np.float32)
@@ -409,11 +422,12 @@ class HairFixer:
                         tone = None  # hair drawn in the skin's tone: AnimeSeg can't tell them apart
                 feature = ccip.feature(gray_rgb.crop(ccip_crop(box, page.size)))
                 heads.append(_Head(index, box, feature, band_chroma(ycc, g, region), tone))
+                hair_tones.append(hair_tone(hair, g, box))
             hair_masks[index] = np.packbits(hair)
         if len(heads) < 2:
             return {}
 
-        todo, profiles = plan(heads, np.stack(covers), black)
+        todo, profiles = plan(heads, np.stack(covers), black) if do_hair else ({}, {})
         fixed = {}
         for index, items in todo.items():
             page = gray(index)
@@ -426,13 +440,58 @@ class HairFixer:
                     fixes.append((region, profiles[c]))
             if fixes:
                 fixed[index] = recolor(colored(index), g, fixes)
+        hair_pages = len(fixed)
+        clothes_pages = self._fix_clothes(heads, hair_tones, covers, garments, packed_labels, gray, colored, fixed)
         log.info(
-            "Hair fix: %d heads, %d assigned, %d black-haired cover characters, %d fixed on %d pages (%.1fs)",
+            "Hair fix: %d heads, %d assigned, %d black-haired cover characters, %d fixed on %d pages; "
+            "clothes fixed on %d pages (%.1fs)",
             len(heads),
             sum(h.character >= 0 for h in heads),
             len(black),
             sum(len(v) for v in todo.values()),
-            len(fixed),
+            hair_pages,
+            clothes_pages,
             time.perf_counter() - t,
         )
         return fixed
+
+    @staticmethod
+    def _fix_clothes(heads, hair_tones, covers, garments, packed_labels, gray, colored, fixed) -> int:
+        """Clothes drift fix on top of the hair fix (`fixed` is updated); returns the pages changed."""
+        from main.colorizer import clothes as C
+
+        if not packed_labels:
+            return 0
+        group = C.group_covers(np.stack(covers))
+        outfits = C.outfits(group, garments)
+        chars = C.characters(
+            np.stack([h.feature for h in heads]), [h.page for h in heads], np.stack(covers), group, hair_tones
+        )
+        by_page: dict[int, list] = {}
+        for h, c in zip(heads, chars, strict=True):
+            by_page.setdefault(h.page, []).append((h.box, int(c)))
+        todo = [
+            (index, items)
+            for index, items in by_page.items()
+            if index in packed_labels and any(any(g.anchor for g in outfits.get(c, [])) for _, c in items)
+        ]
+
+        def load(index):
+            g = np.asarray(gray(index).convert("L"), np.float32)
+            labels = np.frombuffer(zlib.decompress(packed_labels[index]), np.uint8).reshape(g.shape)
+            base = fixed[index] if index in fixed else colored(index)
+            return g, labels, base, np.asarray(base.convert("YCbCr"), np.float32)
+
+        pieces = []
+        for index, items in todo:
+            g, labels, _, ycc = load(index)
+            pieces += C.outfit_pieces(labels, g, ycc, items, outfits)
+        outfits = C.calibrate(outfits, pieces)
+        changed = 0
+        for index, items in todo:
+            g, labels, base, ycc = load(index)
+            fixes = C.page_fixes(labels, g, ycc, items, outfits)
+            if fixes:
+                fixed[index] = recolor(base, g, fixes)
+                changed += 1
+        return changed
