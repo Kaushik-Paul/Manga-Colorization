@@ -312,6 +312,16 @@ rejected idea isn't retried, and record new findings there. In short:
   (hair drift), Tomo Mama DeliHeal 576b0e (black cover hair), Netorase Apart 50e2b5 (dark-skinned
   man), Osanazuma c840bd/0ca442 and Tenchou aab768 (skin).
 
+## Future work
+
+`FUTURE_FIXES.md` is the to-do list for later sessions: the next step, the GPU budget, untested
+ideas and the quality watchlist.
+
+- Add anything worth doing later there: follow-ups, untested ideas and defects left on the watchlist.
+- Remove an item once it is done or rejected, in the same PR that finishes it. Record the result
+  (numbers, pages, why) in `QUALITY.md` or here, not in `FUTURE_FIXES.md`.
+- Keep its "Next step" line current.
+
 ## Open items
 
 - Quota anchor (PR #56, deployed 2026-11-28): not yet seen working. GPU tests ran after the
