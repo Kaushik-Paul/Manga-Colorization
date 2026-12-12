@@ -496,8 +496,10 @@ class FakeHairFixer:
     def __init__(self):
         self.calls = []
 
-    def fix(self, pages, gray, colored, references):
-        self.calls.append({"pages": list(pages), "refs": len(references), "gray_mode": gray(pages[0]).mode})
+    def fix(self, pages, gray, colored, references, hair=True, clothes=True):
+        self.calls.append(
+            {"pages": list(pages), "refs": len(references), "gray_mode": gray(pages[0]).mode, "parts": (hair, clothes)}
+        )
         assert colored(pages[0]).mode == "RGB"
         return {pages[0]: Image.new("RGB", colored(pages[0]).size, (20, 200, 40))}
 
@@ -520,10 +522,14 @@ def test_hair_fix_rewrites_the_pages_it_changes(env):
 
 def test_hair_fix_off_or_without_colored_pages(env):
     storage, store, tmp = env
-    store.create(make_archive(tmp / "upload.zip", n_gray=4), NAME, JobOptions(hair_fix=False))
+    store.create(make_archive(tmp / "upload.zip", n_gray=4), NAME, JobOptions(hair_fix=False, clothes_fix=False))
     fixer = FakeHairFixer()
     run_all(store, FakeGpu(), tmp, hair_fixer=fixer)
     assert fixer.calls == []
+    store.create(make_archive(tmp / "upload2.zip", n_gray=4), NAME, JobOptions(hair_fix=False))
+    run_all(store, FakeGpu(), tmp, hair_fixer=fixer)
+    assert [c["parts"] for c in fixer.calls] == [(False, True)]  # clothes alone still runs the pass
+    fixer.calls.clear()
     with zipfile.ZipFile(tmp / "gray.zip", "w") as zf:  # no colored page: no cover to compare with
         for i in range(3):
             zf.writestr(f"{i}.jpg", _jpg(100 + i))
@@ -552,7 +558,7 @@ def test_animeseg_reuses_exact_labels_across_stages_only_within_job(env):
             return super().hint(page, color)
 
     class Fixer:
-        def fix(self, pages, gray, colored, references):
+        def fix(self, pages, gray, colored, references, hair=True, clothes=True):
             for i, labels in zip(pages, expected, strict=True):
                 actual = segmenter.labels(gray(i).convert("RGB"))
                 np.testing.assert_array_equal(actual, labels, strict=True)

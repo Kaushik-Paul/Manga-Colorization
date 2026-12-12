@@ -105,8 +105,8 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 | `main/auth.py` | Password, signed browser sessions, internal API key, login rate limit |
 | `main/archive.py` | Safe ZIP/CBZ reading (zip-bomb and path checks), natural page order |
 | `main/references.py` | Detects pages that are already colored |
-| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library, generated once with FLUX.2 [klein] 4B; prompts, seeds and model revision in `library.json`), `segment.py` (anime-seg character mask), `skin_hints.py` (bare-skin color hints, tagged dark skin), `hair.py` (hair drift fix after a job) |
-| `main/probe.py` | Hidden `/colorize_pages` API used by the benchmark |
+| `main/colorizer/` | `base.py` backend interface, `cobra.py`, `postprocess.py` (`_detail` merge, color presets), `library.py` + `assets/library/` (generic scene/character color library, generated once with FLUX.2 [klein] 4B; prompts, seeds and model revision in `library.json`), `segment.py` (anime-seg character mask), `skin_hints.py` (bare-skin color hints, tagged dark skin), `hair.py` (hair drift fix after a job), `clothes.py` (garments back to their cover colors, in the hair fix's pass) |
+| `main/probe.py` | Hidden `/colorize_pages` API used by the benchmark; CPU-only `/skin_hint_inputs` and `/identity_inputs` (heads, CCIP features, AnimeSeg labels) for tuning CPU fixes offline |
 | `main/config.py` | All settings from environment variables (defaults documented inline) |
 | `main/scripts/` | `deploy_space`, `ui_dev`, `benchmark`, `compare_runs`, `prepare_test_set`, `postprocess_preview` |
 
@@ -150,6 +150,18 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    needed for black cover hair when the head's own CCIP similarity to the cover head is ≥ 0.68), gets the profile's chroma on its hair at its own drawn tone (luma
    kept). Skipped: heads outside the character's hair tone range, hair drawn in the skin's tone.
    Changed pages are re-encoded before packaging; checkpoints keep the uncorrected pages.
+   Clothes fix (same pass, `colorizer/clothes.py`, `JobOptions.clothes_fix`, on): each colored
+   page's AnimeSeg clothes below a head are split by chroma into garments (a white tee and blue
+   jeans are two); garments with color (chroma ≥ 10) are anchors, neutral ones only claim their
+   tones. Cover heads at CCIP ≥ 0.75 are one character; page heads are assigned on the characters'
+   mean features, minus heads outside the character's hair tone range; a character claiming over
+   70 % of all heads is dropped (CCIP can't tell the cast apart). Below an assigned head,
+   inside its panel, clothes pieces whose gray fits exactly one garment grow over same-tone clothes
+   (and skin labels when the face is drawn in another tone) to line art; a region far from the
+   garment's chroma gets it by gray band, luma kept. A cover garment's gray range moves to where
+   the pages draw it when it differs (Shinkansen's navy). Skipped: garments drawn in the face's
+   tone, regions under 0.08 of the head box, pieces only partly selected, regions in the
+   garment's hue (a brighter blue for navy).
 6. Output encoding (`jobs.encode_page`). The owner wants output about the size of the input,
    without visible quality loss:
    - PNG pages become JPEG q95 4:2:0 under the same stem (`12.png` → `12.jpg`), stepping down to
@@ -227,7 +239,8 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   `test_storage.py`, `test_auth.py`, `test_quota.py`, `test_quota_anchor.py`, `test_ui.py` (page build, handlers), `test_ui_render.py`,
   `test_deploy_space.py`, `test_colorizer_base.py` (reference tiles, color hints), `test_postprocess.py` (palette guard),
   `test_skin_hints.py` (box decoding, gating, hint image, dark flood; no models), `test_hair.py`
-  (identity, regions, profile, recolor; no models). Add or update tests with every behavior change.
+  (identity, regions, profile, recolor; no models), `test_clothes.py` (cover garments, page regions,
+  the pass with stub models). Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
 - **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
@@ -298,7 +311,8 @@ rejected idea isn't retried, and record new findings there. In short:
   consistency.
 - **Shipped:** `_detail` merge with the `subtle` preset; reference tiles; skin references in their
   own pool (top-k 1); palette guard; booru_yolo-gated AnimeSeg skin hints with a luma chroma ramp;
-  tagger-gated dark-skin head and hand floods; CCIP hair fix with black cover hair. The scene
+  tagger-gated dark-skin head and hand floods; CCIP hair fix with black cover hair; cover-anchored
+  clothes fix. The scene
   library is off by default (stray cyan, green, yellow), used only without colored pages.
 - **Rejected (don't retry without a new idea):** guided super-resolution, two-pass backgrounds,
   chaining (an option, off), fewer diffusion steps, `torch.compile`/AoT, DiT batching, parallel GPU
