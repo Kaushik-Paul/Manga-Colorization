@@ -1,7 +1,6 @@
 # Future fixes
 
-**Next step:** Check the clothes fix on the next real uploads (Space log: "clothes fixed on N
-pages"). Then time duplicate head detection on the Space CPU.
+**Next step:** Time duplicate head detection on the Space CPU. No urgent quality issues.
 Read [AGENTS.md](AGENTS.md) for operating rules and [QUALITY.md](QUALITY.md) for past experiments.
 
 **GPU budget:** 40 minutes/day shared across Spaces. Keep the 3-minute reserve. Check live

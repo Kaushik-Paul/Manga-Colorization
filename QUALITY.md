@@ -234,6 +234,11 @@ Read the part you need before a quality change or experiment, and add new findin
       put the man in glasses at 0.69–0.81 against her 0.75–0.88, so his gray jacket (p14) and red
       hoodie (p21) turned apron green. Other archives' characters claim 40–56 %. No similarity
       threshold works: good fixes elsewhere sit at 0.66–0.85.
+  - Live check (2026-12-12, Space job 112f47, Shinkansen re-uploaded, 66 pages, 3.0 GPU min):
+    the log showed "clothes fixed on 8 pages", and the hair and clothes pass took 51.7 s CPU. Against
+    the 2026-11-27 run, p28's red-brown dress and p30's brown top are now the cover's slate navy,
+    and p23 and p43 match it. p35's gray object came out navy-tinted as replayed. p22 stays green
+    (no head assigned).
   - Rejected while tuning: a line cut of the seed instead of `panel_cut` (broke the tee–jeans
     link); skipping a region when same-colored clothes continue across its outline (dropped 11 good
     fixes and still let p27 through).
