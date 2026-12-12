@@ -48,6 +48,7 @@ Revisit if new uploads show visible defects. IDs are job suffixes. Pages start a
 | Wrong character | Gitei `fb6c94` p6:1, p17 | Test neighbor agreement on identity. Preserve the correct fix on p89:1. |
 | Too few assigned heads | `b6bf97`, 26 of 416 assigned | Looks fine. Keep the 15-head minimum. |
 | Tan spills onto cap or hair | `2eb818` | Act only if the spill visibly changes colors. |
+| Garment color drift | `410d49` p9, p17 tan dress (cover pink). `84bfce` jeans gray, red or brown (p5, 10, 16) | Skin hints cause the tan dress and the red jeans on p12. Cobra causes the rest. A tone gate on hints was rejected (`QUALITY.md`). Candidate: a clothes fix like the hair fix (AnimeSeg class 10, CCIP identity, cover anchor). Watch for outfit changes. |
 
 For hair tests, replay `HairFixer.fix` on uncorrected pages. Gitei's 288 identity labels are in
 `manga_testing/notes/gitei_head_labels.json`. Bucket jobs expire after 30 days.
