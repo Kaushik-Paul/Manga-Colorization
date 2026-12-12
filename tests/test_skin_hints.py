@@ -336,3 +336,16 @@ def test_label_cache_distinguishes_dimensions_and_falls_back_at_capacity(monkeyp
             assert segmenter.labels(Image.new("RGB", (6, 8))).shape == (8, 6)
             assert segmenter.labels(Image.new("RGB", (8, 6))).shape == (6, 8)
     assert calls == [(8, 6), (6, 8), (6, 8)]
+
+
+def test_hint_mask_rebuilds_the_hint_from_saved_inputs():
+    page = Image.new("RGB", (200, 300), (200, 200, 200))
+    labels = np.full((300, 200), sh.SEG_SKIN, np.uint8)
+    none = np.zeros((300, 200), bool)
+    mask, flat, (share, _, extra) = sh.hint_mask(page, [(0, 0, 200, 300, "boob", 0.9)], labels, none)
+    assert mask.mean() > 0.8 and share == mask.mean() and not flat.any() and extra == 0
+    assert not sh.hint_mask(page, [(0, 0, 200, 300, "bust", 0.9)], labels, none)[0].any()
+    dark = none.copy()
+    dark[10:20, 10:20] = True
+    mask, flat, _ = sh.hint_mask(page, [], np.zeros((300, 200), np.uint8), dark)
+    assert mask[15, 15] and flat[15, 15] and mask.sum() == 100

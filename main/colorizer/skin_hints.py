@@ -633,33 +633,44 @@ class SkinHinter:
             log.warning("Skin color from references failed, using the pool's: %s", exc)
             return POOL_COLOR
 
+    def inputs(self, page: Image.Image) -> tuple[list[Box], np.ndarray, np.ndarray]:
+        """The model outputs a hint is built from: booru_yolo boxes, AnimeSeg labels and the tagged
+        dark bodies (`dark_bodies`). Raises on model errors."""
+        detector, segmenter = self._models()
+        boxes = detector.detect_views(page)
+        labels = segmenter.labels(page)
+        return boxes, labels, self.dark_bodies(page, labels)
+
     def hint(self, page: Image.Image, color: SkinColor) -> Image.Image | None:
         """RGBA hint for one grayscale page, or None (no bare skin or face found, or any error)."""
         try:
             t = time.perf_counter()
-            detector, segmenter = self._models()
-            boxes = detector.detect_views(page)
-            labels = segmenter.labels(page)
-            body = np.zeros(labels.shape, bool)
-            if any(b[4] in BARE and b[5] >= MIN_SCORE for b in boxes):
-                body = gate_mask(labels == SEG_SKIN, boxes)
-            luma = blurred_luma(page, max(1.0, page.width / 400))
-            dark = dark_skin(labels, luma)
-            warm = (body | lit_face(labels, luma)) & ~dark
-            extra = self.dark_bodies(page, labels) & ~warm
-            mask = warm | (body & dark) | extra
-            flat = dark | extra
+            mask, flat, stats = hint_mask(page, *self.inputs(page))
             log.info(
                 "Skin hint: %.1f%% of the page, %.1f%% dark skin, %.1f%% tagged dark bodies (%.1fs)",
-                100 * mask.mean(),
-                100 * (mask & dark).mean(),
-                100 * extra.mean(),
+                *(100 * v for v in stats),
                 time.perf_counter() - t,
             )
             return hint_image(page, mask, color, flat=flat) if mask.any() else None
         except Exception as exc:
             log.warning("Skin hint skipped: %s", exc)
             return None
+
+
+def hint_mask(
+    page: Image.Image, boxes: list[Box], labels: np.ndarray, dark_bodies: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
+    """(hinted pixels, pixels that take the flat chroma, (hinted, dark skin, tagged dark body) page
+    shares) from `SkinHinter.inputs`. Pure, so hints can be rebuilt offline from saved inputs."""
+    body = np.zeros(labels.shape, bool)
+    if any(b[4] in BARE and b[5] >= MIN_SCORE for b in boxes):
+        body = gate_mask(labels == SEG_SKIN, boxes)
+    luma = blurred_luma(page, max(1.0, page.width / 400))
+    dark = dark_skin(labels, luma)
+    warm = (body | lit_face(labels, luma)) & ~dark
+    extra = dark_bodies & ~warm
+    mask = warm | (body & dark) | extra
+    return mask, dark | extra, (float(mask.mean()), float((mask & dark).mean()), float(extra.mean()))
 
 
 @cache
