@@ -318,3 +318,21 @@ def test_dark_bodies_grow_hands_only_after_a_dark_head():
     assert mask[150, 180] and mask[340, 40] and not mask[340, 100]
     mask, calls = run(0.2)
     assert not mask.any() and calls == 0  # no dark head: hands are never detected
+
+
+def test_label_cache_distinguishes_dimensions_and_falls_back_at_capacity(monkeypatch):
+    segmenter = object.__new__(sh.SkinSegmenter)
+    calls = []
+
+    def predict(rgb):
+        calls.append(rgb.size)
+        return np.zeros((rgb.height, rgb.width), np.uint8)
+
+    monkeypatch.setattr(segmenter, "_predict", predict)
+    with sh.reuse_labels():
+        segmenter.labels(Image.new("RGB", (8, 6)))
+        sh._label_cache.get().remaining = 1
+        for _ in range(2):
+            assert segmenter.labels(Image.new("RGB", (6, 8))).shape == (8, 6)
+            assert segmenter.labels(Image.new("RGB", (8, 6))).shape == (6, 8)
+    assert calls == [(8, 6), (6, 8), (6, 8)]

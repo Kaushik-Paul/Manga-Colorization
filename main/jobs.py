@@ -27,6 +27,7 @@ import time
 import traceback
 import zipfile
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
@@ -43,6 +44,7 @@ from main.colorizer.postprocess import (
     reference_palette,
     restore_original_detail,
 )
+from main.colorizer.skin_hints import reuse_labels
 from main.references import color_fraction
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
@@ -550,7 +552,10 @@ class Worker:
 
     def _run_job(self, job_id: str) -> None:
         try:
-            self._run(job_id)
+            job = self.store.get(job_id)
+            reuse = self.skin_hinter and self.hair_fixer and job.options.skin_hints and job.options.hair_fix
+            with reuse_labels() if reuse else nullcontext():
+                self._run(job_id)
         except Cancelled:
             self.store.clear_cancel(job_id)
             self.store.update(job_id, persist=True, status=CANCELLED, message=PAUSED_MESSAGE)
