@@ -39,13 +39,17 @@ Everything runs on the Space's CPU, outside the GPU function. Any failure means 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import os
 import threading
 import time
+import zlib
 from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -356,6 +360,29 @@ def hand_flood(gray: np.ndarray, box: Box, tones: list[float]) -> np.ndarray:
 # ---- AnimeSeg skin ----
 
 
+@dataclass
+class _LabelCache:
+    # A paused job can always recompute missing labels from the original pages.
+    entries: dict[tuple, bytes] = field(default_factory=dict)
+    remaining: int = 32 * 1024 * 1024
+    hits: int = 0
+
+
+_label_cache: ContextVar[_LabelCache | None] = ContextVar("label_cache", default=None)
+
+
+@contextmanager
+def reuse_labels():
+    """Share lossless AnimeSeg results between skin hints and hair correction for one worker run."""
+    cache = _LabelCache()
+    token = _label_cache.set(cache)
+    try:
+        yield
+    finally:
+        _label_cache.reset(token)
+        log.info("AnimeSeg reused %d label maps, cached %d", cache.hits, len(cache.entries))
+
+
 class SkinSegmenter:
     def __init__(self) -> None:
         t = time.perf_counter()
@@ -366,9 +393,26 @@ class SkinSegmenter:
 
     def labels(self, image: Image.Image) -> np.ndarray:
         """Class per pixel (uint8, shape (H, W) of `image`): letterboxed on white to SEG_SIZE."""
-        import cv2  # on the Space only (requirements.txt); the local tooling has no OpenCV
+        rgb = image if image.mode == "RGB" else image.convert("RGB")
+        cache = _label_cache.get()
+        if cache is None:
+            return self._predict(rgb)
+        key = (self, rgb.size, hashlib.sha256(rgb.tobytes()).digest())
+        if packed := cache.entries.get(key):
+            cache.hits += 1
+            return np.frombuffer(zlib.decompress(packed), dtype=np.uint8).reshape(rgb.height, rgb.width)
+        labels = self._predict(rgb)
+        if cache.remaining:
+            packed = zlib.compress(labels, level=1)
+            if len(packed) <= cache.remaining:
+                cache.entries[key] = packed
+                cache.remaining -= len(packed)
+        return labels
 
-        img = np.asarray(image.convert("RGB"), np.float32) / 255.0
+    def _predict(self, rgb: Image.Image) -> np.ndarray:
+        import cv2
+
+        img = np.asarray(rgb, np.float32) / 255.0
         h0, w0 = img.shape[:2]
         s = SEG_SIZE / max(h0, w0)
         h, w = max(1, round(h0 * s)), max(1, round(w0 * s))

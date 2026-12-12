@@ -530,3 +530,40 @@ def test_hair_fix_off_or_without_colored_pages(env):
     job = store.create(tmp / "gray.zip", NAME, JobOptions())
     run_all(store, FakeGpu(), tmp, hair_fixer=fixer)
     assert store.get(job.id).status == jobs.DONE and fixer.calls == []
+
+
+def test_animeseg_reuses_exact_labels_across_stages_only_within_job(env):
+    from main.colorizer.skin_hints import SkinSegmenter
+
+    class Segmenter(SkinSegmenter):
+        def __init__(self):
+            self.calls = 0
+
+        def _predict(self, rgb):
+            self.calls += 1
+            return np.asarray(rgb)[:, :, 0].copy() % 12
+
+    segmenter = Segmenter()
+    expected = []
+
+    class Hinter(FakeHinter):
+        def hint(self, page, color):
+            expected.append(segmenter.labels(page))
+            return super().hint(page, color)
+
+    class Fixer:
+        def fix(self, pages, gray, colored, references):
+            for i, labels in zip(pages, expected, strict=True):
+                actual = segmenter.labels(gray(i).convert("RGB"))
+                np.testing.assert_array_equal(actual, labels, strict=True)
+            expected.clear()
+            return {}
+
+    _, store, tmp = env
+    for n in (1, 2):
+        job = store.create(make_archive(tmp / "upload.zip", n_gray=6), NAME, JobOptions())
+        gpu = FakeGpu()
+        run_all(store, gpu, tmp, skin_hinter=Hinter(), hair_fixer=Fixer())
+        assert store.get(job.id).status == jobs.DONE
+        assert segmenter.calls == 6 * n
+        assert [call["pages"] for call in gpu.calls] == [4, 2]
