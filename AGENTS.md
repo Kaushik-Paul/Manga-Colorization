@@ -122,7 +122,9 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    each head crop is tagged; a dark-skinned head whose face box is mostly one tone grows a body
    mask over that tone (line art stops it), hinted with the flat series chroma. On such pages,
    hands (anime_hand_detection) at a grown head's tone (±25) grow one too, since a hand resting on
-   another character isn't connected to its head.
+   another character isn't connected to its head. Pubic hair (AnimeSeg calls it background):
+   inside booru_yolo `nopan` boxes of light-skinned bodies, dense dark ink closed into patches
+   (solid ink such as a sleeve left out) is hinted a near-neutral dark.
    No GPU; models load on first use; a failure means no hint.
 1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
    references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
@@ -311,7 +313,7 @@ rejected idea isn't retried, and record new findings there. In short:
   consistency.
 - **Shipped:** `_detail` merge with the `subtle` preset; reference tiles; skin references in their
   own pool (top-k 1); palette guard; booru_yolo-gated AnimeSeg skin hints with a luma chroma ramp;
-  tagger-gated dark-skin head and hand floods; CCIP hair fix with black cover hair; cover-anchored
+  tagger-gated dark-skin head and hand floods; a neutral pubic-hair hint in `nopan` boxes; CCIP hair fix with black cover hair; cover-anchored
   clothes fix. The scene
   library is off by default (stray cyan, green, yellow), used only without colored pages.
 - **Rejected (don't retry without a new idea):** guided super-resolution, two-pass backgrounds,

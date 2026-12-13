@@ -279,8 +279,25 @@ Read the part you need before a quality change or experiment, and add new findin
     Most wrong colors sit on mid-gray hair or mosaics. A tone limit relative to the box's skin
     (75th percentile − 60) still left p14, p38 and p45, and it grayed things that belong there
     (an orange penis on p28, a sleeve on p6).
-  - Untested: a dark neutral Cobra hint on the hair (GPU A/B). It would still need a mask that
-    finds the hair.
+  - Shipped instead (PR #93): a Cobra hint, near-neutral (Cb −2, Cr +4) at the page's
+    blurred luma, on the hair. Mask: inside `nopan` boxes (score ≥ 0.3) whose 75th-percentile gray
+    is ≥ 180 (a body drawn dark or tanned is skipped), ink (gray < 140) closed and opened with a
+    disc of 1/85 of the page width, patches ≥ (2 disc)² and at most 60 % ink. Thin outlines vanish
+    on Cobra's 1/8 hint grid anyway. GPU A/B against the stored outputs (17 pages, 3 archives,
+    ~1.3 GPU min, no GPU change per page):
+    - Better: d1d85f p12 purple, p14 orange (mosaic included), p38 magenta, p42 cyan/orange mosaic,
+      all dark gray now; p13 less olive.
+    - The first mask also took p6's maroon sleeve (it turned dark gray). Hair patches measured
+      0.17–0.47 ink, the sleeve, a black balloon and dark clothes 0.79–0.99, hence the 60 % cap. With
+      it p6 stayed maroon.
+    - Worse: 7e77e4 p48, whose hair was already fine. The page had no hint before, and adding one
+      moved 26.7 % of its pixels by > 8 chroma: the wall went from mauve to lavender, the man's skin
+      paler. A control run without the new hint matched the stored page (0.9 %). Pages that already
+      had a skin hint moved like the run-to-run noise (p51 3.2 % against 3.9 %); p38 and p42, unhinted
+      before, moved 3–5 %, mostly the hair.
+    - Unchanged: d1d85f p6, 8, 11, 22, 28, 45 (p45's cyan stays); 7e77e4 p7, 51, 54, 58; 410d49 p29.
+      2eb818 (tanned heroine) has no `nopan` box.
+    - Still wrong: pages with no `nopan` box (0be05c p18, p20, p24; d1d85f p24).
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns

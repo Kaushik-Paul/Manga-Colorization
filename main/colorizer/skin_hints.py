@@ -27,13 +27,17 @@ tells bare from covered:
   which gets the flat series chroma where the other hints leave a gap. Hands (deepghs
   `anime_hand_detection`) at that head's tone grow one too (`hand_flood`): a hand resting on
   another character isn't connected to its head, and came out blue.
+- Pubic hair came out red, purple, green or cyan. AnimeSeg calls it background and booru_yolo has
+  no class for it, so inside `nopan` boxes of light-skinned bodies the dense dark ink is closed into
+  patches and hinted a near-neutral dark (`pubic_hair_mask`, `PUBIC_CHROMA`).
 
 Tested on 15 bad pages from 7 archives (2026-11-28): fixed white bare skin (Tenchou p27,
 Kaa-san p5) and purple legs (Osanazuma p20); clothes got no hint and kept their colors. The ramp
 and face hints (17 pages, same day) turned olive faces and bodies peach (Osanazuma p20, Tenchou
 p35, Hitodzuma p33) and warmed near-white faces. Dark bodies (2026-11-29): Netorase Apart p13
 gray man -> brown, p10 and p18 heads brown, no hint on pages without a tagged dark head. Hands
-(2026-12-05, GPU A/B): p10's teal body and blue hands and p18's blue hand -> brown.
+(2026-12-05, GPU A/B): p10's teal body and blue hands and p18's blue hand -> brown. Pubic hair
+(2026-12-13, GPU A/B on 17 pages of 3 archives): d1d85f p12, p14, p38, p42 -> dark gray.
 Everything runs on the Space's CPU, outside the GPU function. Any failure means "no hint".
 """
 
@@ -120,6 +124,15 @@ HAND_REVISION = "dba2c5bec15fcee9ac4909b244a84e8783cf46a2"
 HAND_MODEL = "hand_detect_v1.0_s"
 HAND_SCORE = 0.35
 HAND_TONE = 25  # a hand's seed tone must be this close to a dark-skinned head's on the page
+# Pubic hair came out red, purple, green or cyan (d1d85f p12, p14, p38, p42). AnimeSeg calls it
+# background and booru_yolo has no class for it, so inside `nopan` boxes of light-skinned bodies the
+# dense dark ink is closed into patches and hinted a near-neutral dark (see `pubic_hair_mask`).
+PUBIC_BOX = "nopan"
+PUBIC_INK = 140  # page gray below this is ink (hair strokes, outlines, text)
+PUBIC_LIGHT_BODY = 180  # the box's 75th-percentile gray must be this light (tanned or dark skin: left alone)
+PUBIC_KERNEL = 1 / 85  # closing/opening kernel, as a share of the page width (15 px at 1280)
+PUBIC_MAX_INK = 0.6  # a patch with more ink is solid (a dark sleeve, a black balloon), not hair
+PUBIC_CHROMA = (-2.0, 4.0)  # Cb, Cr of the hint: near-neutral, a touch warm
 
 Box = tuple[int, int, int, int, str, float]  # x1, y1, x2, y2, label, score (page pixels)
 
@@ -468,15 +481,54 @@ def ramp_band(luma: np.ndarray) -> np.ndarray:
     return np.clip(np.digitize(luma, RAMP_EDGES[:-1]) - 1, 0, len(RAMP_EDGES) - 2)
 
 
-def hint_image(page: Image.Image, mask: np.ndarray, color: SkinColor, flat: np.ndarray | None = None) -> Image.Image:
+def pubic_hair_mask(gray: np.ndarray, boxes: list[Box]) -> np.ndarray:
+    """Pubic hair patches: inside each `nopan` box of a light-skinned body, ink pixels closed and
+    opened with a ~15 px disc, kept where a patch is big enough and not mostly solid ink. Thin
+    outlines don't survive Cobra's 1/8 hint grid anyway; sleeves and balloons fail the ink share."""
+    import cv2  # on the Space only (requirements.txt)
+
+    h, w = gray.shape
+    out = np.zeros((h, w), bool)
+    k = max(3, round(w * PUBIC_KERNEL))
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    for b in boxes:
+        if b[4] != PUBIC_BOX or b[5] < MIN_SCORE:
+            continue
+        x1, y1, x2, y2 = (int(v) for v in b[:4])
+        x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
+        sub = gray[y1:y2, x1:x2]
+        if sub.size == 0 or np.percentile(sub, 75) < PUBIC_LIGHT_BODY:
+            continue
+        ink = (sub < PUBIC_INK).astype(np.uint8)
+        patch = cv2.morphologyEx(cv2.morphologyEx(ink, cv2.MORPH_CLOSE, disc), cv2.MORPH_OPEN, disc)
+        n, comp, stats, _ = cv2.connectedComponentsWithStats(patch)
+        for i in range(1, n):
+            if stats[i, cv2.CC_STAT_AREA] < (2 * k) ** 2:
+                continue
+            part = comp == i
+            if ink[part].mean() <= PUBIC_MAX_INK:
+                out[y1:y2, x1:x2] |= part
+    return out
+
+
+def hint_image(
+    page: Image.Image,
+    mask: np.ndarray,
+    color: SkinColor,
+    flat: np.ndarray | None = None,
+    neutral: np.ndarray | None = None,
+) -> Image.Image:
     """RGBA hint: the page's blurred luminance with the skin chroma for that luminance (the flat
-    chroma where `flat`); alpha = mask. Luminance is capped so the color stays inside RGB:
-    clipping turned light hints near white and the skin pale."""
+    chroma where `flat`, `PUBIC_CHROMA` where `neutral`); alpha = mask | neutral. Luminance is
+    capped so the color stays inside RGB: clipping turned light hints near white and the skin pale."""
     y = blurred_luma(page, page.width / 200)
     band = ramp_band(y)
     cb, cr = color.ramp[band, 0].astype(np.float32), color.ramp[band, 1].astype(np.float32)
     if flat is not None:
         cb, cr = np.where(flat, color.flat[0], cb), np.where(flat, color.flat[1], cr)
+    if neutral is not None:
+        cb, cr = np.where(neutral, PUBIC_CHROMA[0], cb), np.where(neutral, PUBIC_CHROMA[1], cr)
+        mask = mask | neutral
     y = np.minimum(y, 253 - np.maximum.reduce([1.402 * cr, 1.772 * cb, -0.344 * cb - 0.714 * cr, 0 * cr]))
     planes = [y, 128 + cb, 128 + cr]
     ycc = Image.merge("YCbCr", [Image.fromarray(np.clip(c, 0, 255).astype(np.uint8)) for c in planes])
@@ -645,13 +697,19 @@ class SkinHinter:
         """RGBA hint for one grayscale page, or None (no bare skin or face found, or any error)."""
         try:
             t = time.perf_counter()
-            mask, flat, stats = hint_mask(page, *self.inputs(page))
+            boxes, labels, dark = self.inputs(page)
+            mask, flat, stats = hint_mask(page, boxes, labels, dark)
+            pubic = pubic_hair_mask(np.asarray(page.convert("L")), boxes)
             log.info(
-                "Skin hint: %.1f%% of the page, %.1f%% dark skin, %.1f%% tagged dark bodies (%.1fs)",
+                "Skin hint: %.1f%% of the page, %.1f%% dark skin, %.1f%% tagged dark bodies, "
+                "%.2f%% pubic hair (%.1fs)",
                 *(100 * v for v in stats),
+                100 * float(pubic.mean()),
                 time.perf_counter() - t,
             )
-            return hint_image(page, mask, color, flat=flat) if mask.any() else None
+            if not (mask.any() or pubic.any()):
+                return None
+            return hint_image(page, mask, color, flat=flat, neutral=pubic)
         except Exception as exc:
             log.warning("Skin hint skipped: %s", exc)
             return None

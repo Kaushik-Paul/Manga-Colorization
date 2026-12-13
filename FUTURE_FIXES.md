@@ -48,7 +48,7 @@ sorted by severity:
 
 | Severity | Issue | Example | What to check |
 |---|---|---|---|
-| Medium | Pubic hair in the wrong color | `d1d85f` p11, 12, 14, 38, 45; `0be05c` p18, 20 | Wrong on ~7 of 18 d1d85f crotch pages. No detector finds the hair: AnimeSeg calls it background, and `nopan` boxes miss p18 and p20. See `QUALITY.md` → Survey 2026-12-13. Needs a new detector. |
+| Medium | Pubic hair in the wrong color where no `nopan` box | `0be05c` p18, 20, 24; `d1d85f` p24, p45 (cyan) | The neutral hint fixes boxed pages (`QUALITY.md` → Survey 2026-12-13). Unboxed ones need a detector. Watch pages first hinted by it shifting color (7e77e4 p48). |
 | Medium | Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix misses heads beside their clothes and unassigned heads. Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
 | Medium | Blue skin | Netorase `50e2b5` p15 hands, p30 body | p15 fails the tone gate. No head tagged for dark skin on p30. Guard against spills onto walls. |
 | Low | Black hair turns warm | `b6bf97` p30, Netorase p20 | Rare and mostly mild. Missing black cover anchor. Preserve brown hair on `7cefd9` p22 and red on `576b0e` p7. |

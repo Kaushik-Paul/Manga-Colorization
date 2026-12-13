@@ -67,6 +67,51 @@ def test_hint_image_keeps_luminance_and_takes_chroma_from_the_ramp():
     assert abs(y - 180) <= 2 and abs(cb - 123) <= 2 and abs(cr - 137) <= 2
 
 
+def _hatch(gray: np.ndarray, x: int, y: int, size: int) -> None:
+    """Short dark strokes every 6 px, like hatched pubic hair (about a third ink)."""
+    for yy in range(y, y + size, 6):
+        gray[yy : yy + 2, x : x + size] = 30
+
+
+def test_pubic_hair_mask_finds_hatching_in_light_nopan_boxes_only():
+    gray = np.full((400, 1280), 245, np.uint8)
+    _hatch(gray, 100, 100, 60)  # in a light nopan box: hair
+    _hatch(gray, 400, 100, 60)  # in a weak box
+    _hatch(gray, 700, 100, 60)  # in a covered box
+    gray[100:160, 1000:1060] = 20  # solid ink (a dark sleeve) in a nopan box
+    _hatch(gray, 100, 300, 60)  # outside every box
+    boxes = [
+        (50, 50, 250, 250, "nopan", 0.9),
+        (350, 50, 550, 250, "nopan", 0.2),
+        (650, 50, 850, 250, "belly", 0.9),
+        (950, 50, 1150, 250, "nopan", 0.9),
+    ]
+    m = sh.pubic_hair_mask(gray, boxes)
+    assert m[110:150, 110:150].all()
+    assert not m[:, 300:].any() and not m[260:].any()
+    # a body drawn dark (tanned, dark skin) is left alone
+    dark = np.full((400, 1280), 150, np.uint8)
+    _hatch(dark, 100, 100, 60)
+    assert not sh.pubic_hair_mask(dark, boxes[:1]).any()
+    # a thin outline alone doesn't make a patch
+    line = np.full((400, 1280), 245, np.uint8)
+    line[60:240, 150:152] = 20
+    assert not sh.pubic_hair_mask(line, boxes[:1]).any()
+
+
+def test_hint_image_gives_pubic_hair_a_neutral_chroma():
+    page = Image.new("L", (400, 200), 120)
+    mask = np.zeros((200, 400), bool)
+    mask[:, :200] = True
+    neutral = np.zeros((200, 400), bool)
+    neutral[50:150, 250:350] = True
+    hint = sh.hint_image(page, mask, sh.POOL_COLOR, neutral=neutral)
+    alpha = np.asarray(hint.getchannel("A"))
+    assert alpha[100, 300] == 255 and alpha[100, 380] == 0 and alpha[100, 100] == 255
+    y, cb, cr = _ycc(hint, (300, 100))
+    assert abs(y - 120) <= 2 and abs(cb - 128 - sh.PUBIC_CHROMA[0]) <= 2 and abs(cr - 128 - sh.PUBIC_CHROMA[1]) <= 2
+
+
 def test_hint_image_caps_luminance_inside_rgb():
     # White skin with a warm chroma clips to near white in RGB; the cap keeps the chroma instead.
     hint = sh.hint_image(Image.new("L", (100, 100), 255), np.ones((100, 100), bool), sh.POOL_COLOR)
