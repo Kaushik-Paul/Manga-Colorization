@@ -1,6 +1,6 @@
 # Future fixes
 
-**Next step:** Time duplicate head detection on the Space CPU. No urgent quality issues (survey 2026-12-13: d0fabf clean; pubic hair color open, no detector).
+**Next step:** Time duplicate head detection on the Space CPU. No urgent quality issues. 2026-12-13: pubic hair hint shipped (PR #93); the other Medium issues need new detectors.
 Read [AGENTS.md](AGENTS.md) for operating rules and [QUALITY.md](QUALITY.md) for past experiments.
 
 **GPU budget:** 40 minutes/day shared across Spaces. Keep the 3-minute reserve. Check live
@@ -49,8 +49,8 @@ sorted by severity:
 | Severity | Issue | Example | What to check |
 |---|---|---|---|
 | Medium | Pubic hair in the wrong color where no `nopan` box | `0be05c` p18, 20, 24; `d1d85f` p24, p45 (cyan) | The neutral hint fixes boxed pages (`QUALITY.md` → Survey 2026-12-13). Unboxed ones need a detector. Watch pages first hinted by it shifting color (7e77e4 p48). |
-| Medium | Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix misses heads beside their clothes and unassigned heads. Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
-| Medium | Blue skin | Netorase `50e2b5` p15 hands, p30 body | p15 fails the tone gate. No head tagged for dark skin on p30. Guard against spills onto walls. |
+| Medium | Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix misses heads beside their clothes and unassigned heads. A white cover garment as an anchor was rejected (2026-12-13, `QUALITY.md`). Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
+| Medium | Blue skin | Netorase `50e2b5` p15 hands, p30 body | p15: his head isn't detected (head seed shares 0.07, 0.15). p30: his head is found but not tagged dark. Needs a better dark-skin detector. Guard against spills onto walls. |
 | Low | Black hair turns warm | `b6bf97` p30, Netorase p20 | Rare and mostly mild. Missing black cover anchor. Preserve brown hair on `7cefd9` p22 and red on `576b0e` p7. |
 | Low | Missed heads | `576b0e` p48, `694fab` p25 | Turned or cropped heads. Check identity before recoloring. |
 | Low | Reddish hair edges | `576b0e` p21, 26, 48, 50 | Strands labeled background. Avoid dark clothing. |
