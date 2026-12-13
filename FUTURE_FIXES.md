@@ -39,20 +39,25 @@ which adds CPU time to the pass after a job: hair and clothes together took 51.7
 
 ## Quality watchlist
 
-Revisit if new uploads show visible defects. IDs are job suffixes. Pages start at 1.
+Revisit if new uploads show visible defects. IDs are job suffixes. Pages start at 1. Rows are
+sorted by severity:
 
-| Issue | Example | What to check |
-|---|---|---|
-| Blue skin | Netorase `50e2b5` p15 hands, p30 body | p15 fails the tone gate. No head tagged for dark skin on p30. Guard against spills onto walls. |
-| Black hair turns warm | `b6bf97` p30, Netorase p20 | Missing black cover anchor. Preserve brown hair on `7cefd9` p22 and red on `576b0e` p7. |
-| Missed heads | `576b0e` p48, `694fab` p25 | Turned or cropped heads. Check identity before recoloring. |
-| Reddish hair edges | `576b0e` p21, 26, 48, 50 | Strands labeled background. Avoid dark clothing. |
-| Wrong character | Gitei `fb6c94` p6:1, p17 | Test neighbor agreement on identity. Preserve the correct fix on p89:1. |
-| Too few assigned heads | `b6bf97`, 26 of 416 assigned | Looks fine. Keep the 15-head minimum. |
-| Tan spills onto cap or hair | `2eb818` | Act only if the spill visibly changes colors. |
-| Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix misses heads beside their clothes and unassigned heads. Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
-| Pubic hair in the wrong color | `d1d85f` p11, 12, 14, 38, 45; `0be05c` p18, 20 | No detector finds the hair: AnimeSeg calls it background, and `nopan` boxes miss p18 and p20. See `QUALITY.md` → Survey 2026-12-13. Needs a new detector. |
-| One cover character claims most heads | `aab768`: clothes fix off for her | CCIP can't tell this artist's cast apart. A second identity signal (glasses, hair length) could bring the fix back. |
+- **High:** wrong colors on main characters on many pages or in most archives. Fix first.
+- **Medium:** clearly visible, but limited to some pages or archives.
+- **Low:** mild, rare or already acceptable. Act only if new uploads make it worse.
+
+| Severity | Issue | Example | What to check |
+|---|---|---|---|
+| Medium | Pubic hair in the wrong color | `d1d85f` p11, 12, 14, 38, 45; `0be05c` p18, 20 | Wrong on ~7 of 18 d1d85f crotch pages. No detector finds the hair: AnimeSeg calls it background, and `nopan` boxes miss p18 and p20. See `QUALITY.md` → Survey 2026-12-13. Needs a new detector. |
+| Medium | Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix misses heads beside their clothes and unassigned heads. Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
+| Medium | Blue skin | Netorase `50e2b5` p15 hands, p30 body | p15 fails the tone gate. No head tagged for dark skin on p30. Guard against spills onto walls. |
+| Low | Black hair turns warm | `b6bf97` p30, Netorase p20 | Rare and mostly mild. Missing black cover anchor. Preserve brown hair on `7cefd9` p22 and red on `576b0e` p7. |
+| Low | Missed heads | `576b0e` p48, `694fab` p25 | Turned or cropped heads. Check identity before recoloring. |
+| Low | Reddish hair edges | `576b0e` p21, 26, 48, 50 | Strands labeled background. Avoid dark clothing. |
+| Low | Wrong character | Gitei `fb6c94` p6:1, p17 | Only p6:1 changes visibly. Test neighbor agreement on identity. Preserve the correct fix on p89:1. |
+| Low | One cover character claims most heads | `aab768`: clothes fix off for her | CCIP can't tell this artist's cast apart. A second identity signal (glasses, hair length) could bring the fix back. |
+| Low | Tan spills onto cap or hair | `2eb818` | Act only if the spill visibly changes colors. |
+| Low | Too few assigned heads | `b6bf97`, 26 of 416 assigned | Looks fine. Keep the 15-head minimum. |
 
 For hair tests, replay `HairFixer.fix` on uncorrected pages. Gitei's 288 identity labels are in
 `manga_testing/notes/gitei_head_labels.json`. Bucket jobs expire after 30 days.
