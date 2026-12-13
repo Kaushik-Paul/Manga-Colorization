@@ -332,6 +332,8 @@ rejected idea isn't retried, and record new findings there. In short:
 ideas and the quality watchlist.
 
 - Add anything worth doing later there: follow-ups, untested ideas and defects left on the watchlist.
+- Give every watchlist issue a severity (High, Medium or Low, defined in that file) and keep the
+  table sorted by it. Re-rate an issue when new uploads show it more or less often.
 - Remove an item once it is done or rejected, in the same PR that finishes it. Record the result
   (numbers, pages, why) in `QUALITY.md` or here, not in `FUTURE_FIXES.md`.
 - Keep its "Next step" line current.
