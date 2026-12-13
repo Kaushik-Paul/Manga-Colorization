@@ -298,6 +298,21 @@ Read the part you need before a quality change or experiment, and add new findin
     - Unchanged: d1d85f p6, 8, 11, 22, 28, 45 (p45's cyan stays); 7e77e4 p7, 51, 54, 58; 410d49 p29.
       2eb818 (tanned heroine) has no `nopan` box.
     - Still wrong: pages with no `nopan` box (0be05c p18, p20, p24; d1d85f p24).
+- **Medium watchlist issues, second look (2026-12-13; page numbers from 1):**
+  - Garment drift, 84bfce p14 (the cover's white tee comes out orange): neutral cover garments
+    are no anchor. Variant tested offline: the production `HairFixer` was replayed on the stored
+    pages with `/identity_inputs` data (stub detector, AnimeSeg and CCIP), letting a neutral garment
+    recolor a region of clothes labels only (no skin growth) when the region's chroma is >= 20. Not
+    shipped: p14 stayed orange (the tee is drawn in the face's gray, so the skin-tone guard skips it),
+    and p74's olive top turned half gray. The orange tee measures Cb −29, Cr +22 (chroma 37, luma
+    202), inside the skin hint's range (Cb −16 to −18, Cr +24 to +33), so color alone can't tell
+    them apart. p12 (head beside the jeans) and 432f8b p22 (no head assigned) need better pose or
+    identity signals; not tried.
+  - Blue skin, Netorase 50e2b5: measured each detected head's seed share (`tone_flood`). On p15
+    both heads are at 0.07 and 0.15 (the gate is 0.4), so the dark man's head isn't among them and
+    nothing gives his hands a tone. On p30 his head is found (tone 92, share 0.58), but the tagger
+    doesn't score it dark. Growing from dark heads without the tagger was rejected on 2026-11-29
+    (wrong on 109 pages). No new idea; no GPU spent.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
