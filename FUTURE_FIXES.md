@@ -1,6 +1,6 @@
 # Future fixes
 
-**Next step:** Time duplicate head detection on the Space CPU. No urgent quality issues.
+**Next step:** Time duplicate head detection on the Space CPU. No urgent quality issues (survey 2026-12-13: d0fabf clean; pubic hair color open, no detector).
 Read [AGENTS.md](AGENTS.md) for operating rules and [QUALITY.md](QUALITY.md) for past experiments.
 
 **GPU budget:** 40 minutes/day shared across Spaces. Keep the 3-minute reserve. Check live
@@ -51,6 +51,7 @@ Revisit if new uploads show visible defects. IDs are job suffixes. Pages start a
 | Too few assigned heads | `b6bf97`, 26 of 416 assigned | Looks fine. Keep the 15-head minimum. |
 | Tan spills onto cap or hair | `2eb818` | Act only if the spill visibly changes colors. |
 | Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix misses heads beside their clothes and unassigned heads. Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
+| Pubic hair in the wrong color | `d1d85f` p11, 12, 14, 38, 45; `0be05c` p18, 20 | No detector finds the hair: AnimeSeg calls it background, and `nopan` boxes miss p18 and p20. See `QUALITY.md` → Survey 2026-12-13. Needs a new detector. |
 | One cover character claims most heads | `aab768`: clothes fix off for her | CCIP can't tell this artist's cast apart. A second identity signal (glasses, hair length) could bring the fix back. |
 
 For hair tests, replay `HairFixer.fix` on uncorrected pages. Gitei's 288 identity labels are in

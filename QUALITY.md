@@ -262,6 +262,25 @@ Read the part you need before a quality change or experiment, and add new findin
   - AnimeSeg separates clothes well (class 10). A garment fix like the hair fix (CCIP identity per
     head, clothes chroma profile per gray band, cover anchor) looks feasible. Outfit changes between
     scenes are the main risk.
+- **Survey of three unchecked uploads (2026-12-13; page numbers from 1):** d1d85f (48 pages),
+  0be05c (51) and d0fabf (214), viewed as contact sheets. d0fabf looks clean. In the other two the
+  main defect is **pubic hair in the wrong color** on black-haired women: red (d1d85f p11, p14;
+  0be05c p18, p20), purple (d1d85f p12), green (d1d85f p13, p24), magenta (p38), cyan or teal
+  on mosaics (p42, p45). In about 7 of the 18 d1d85f pages with a crotch box, the hair is wrong.
+  Elsewhere it comes out dark gray, which is fine. Also seen: d1d85f p24 has a blue face. AnimeSeg calls
+  99.8 % of that page background (a figure lying down), and the palette guard keeps the color
+  because the cover's tank top is cyan and green. No CPU fix found (offline, from `/skin_hint_inputs` labels):
+  - AnimeSeg labels pubic hair as background, and booru_yolo has no class for it. Its `nopan` box
+    found the crotch on 18 d1d85f pages, but none on 0be05c p18, p20, p24 or d1d85f p24, which
+    include the worst cases.
+  - A texture mask of dense dark strokes (black-hat, density, short components) inside `nopan`
+    caught thigh outlines, SFX text and balloons, and missed small patches of hair.
+  - Desaturating dark ink (gray < 90–140) inside `nopan` boxes fixed d1d85f p11's red hair only.
+    Most wrong colors sit on mid-gray hair or mosaics. A tone limit relative to the box's skin
+    (75th percentile − 60) still left p14, p38 and p45, and it grayed things that belong there
+    (an orange penis on p28, a sleeve on p6).
+  - Untested: a dark neutral Cobra hint on the hair (GPU A/B). It would still need a mask that
+    finds the hair.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
