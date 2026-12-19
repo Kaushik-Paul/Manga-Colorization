@@ -29,7 +29,11 @@ tells bare from covered:
   another character isn't connected to its head, and came out blue.
 - Pubic hair came out red, purple, green or cyan. AnimeSeg calls it background and booru_yolo has
   no class for it, so inside `nopan` boxes of light-skinned bodies the dense dark ink is closed into
-  patches and hinted a near-neutral dark (`pubic_hair_mask`, `PUBIC_CHROMA`).
+  patches and hinted a near-neutral dark (`pubic_hair_mask`, `PUBIC_CHROMA`). Where booru_yolo finds
+  no `nopan` box, deepghs `anime_censor_detection` (MIT) `pussy` boxes do the same with stricter
+  patch rules (`censor_hair_mask`): the patch touches the box, lies mostly outside it, is AnimeSeg
+  background and sits on white skin (not a mosaic or a body drawn in a gray tone). Only on pages
+  with another hint: a page's first hint shifts all its colors.
 
 Tested on 15 bad pages from 7 archives (2026-11-28): fixed white bare skin (Tenchou p27,
 Kaa-san p5) and purple legs (Osanazuma p20); clothes got no hint and kept their colors. The ramp
@@ -37,7 +41,8 @@ and face hints (17 pages, same day) turned olive faces and bodies peach (Osanazu
 p35, Hitodzuma p33) and warmed near-white faces. Dark bodies (2026-11-29): Netorase Apart p13
 gray man -> brown, p10 and p18 heads brown, no hint on pages without a tagged dark head. Hands
 (2026-12-05, GPU A/B): p10's teal body and blue hands and p18's blue hand -> brown. Pubic hair
-(2026-12-13, GPU A/B on 17 pages of 3 archives): d1d85f p12, p14, p38, p42 -> dark gray.
+(2026-12-13, GPU A/B on 17 pages of 3 archives): d1d85f p12, p14, p38, p42 -> dark gray. Censor
+boxes (2026-12-19, GPU A/B on 10 pages of 3 archives): d1d85f p24, p43, 0be05c p29, p32 -> dark gray.
 Everything runs on the Space's CPU, outside the GPU function. Any failure means "no hint".
 """
 
@@ -133,6 +138,26 @@ PUBIC_LIGHT_BODY = 180  # the box's 75th-percentile gray must be this light (tan
 PUBIC_KERNEL = 1 / 85  # closing/opening kernel, as a share of the page width (15 px at 1280)
 PUBIC_MAX_INK = 0.6  # a patch with more ink is solid (a dark sleeve, a black balloon), not hair
 PUBIC_CHROMA = (-2.0, 4.0)  # Cb, Cr of the hint: near-neutral, a touch warm
+# booru_yolo misses many crotches (no `nopan` box on d1d85f p24, p43, 0be05c p29, p32, all with green,
+# teal or red hair). deepghs `anime_censor_detection` (MIT) finds the genitals themselves; the hair
+# lies next to its box, so patches are searched in the box grown by `CENSOR_GROW` of its size.
+CENSOR_REPO = "deepghs/anime_censor_detection"
+CENSOR_REVISION = "0cf62fd6b28213b40ae0c0055f92e7ae6a96bdc2"
+CENSOR_MODEL = "censor_detect_v1.0_s"
+CENSOR_LABEL = "pussy"  # booru_yolo has no label of that name, so the boxes share one list
+CENSOR_SCORE = 0.2  # the model's F1 threshold is 0.238; d1d85f p24's hair box scored 0.236
+CENSOR_GROW = 1.5  # search area: the box grown by this share of its long side on every side...
+CENSOR_MIN_GROW = 0.05  # ...and by at least this share of the page width
+CENSOR_MAX_GRAY = 220  # a patch's median gray: lighter is balloon text or a sneaker's outline
+CENSOR_BACKGROUND = 0.5  # share of the patch AnimeSeg calls background (fingers, jeans: other labels)
+# Median gray of a patch's non-ink pixels. Hair on light skin leaves light gaps (192-241); mosaics
+# and toned shading (163-185) turned blue or gray with a neutral hint (d1d85f p19, 0be05c p47).
+CENSOR_GAPS = 190
+CENSOR_INSIDE = 0.8  # a patch mostly inside the boxes is the genitals or their mosaic, not hair
+# Median non-ink gray in a ring of two kernels around the patch: the skin next to the hair. White
+# skin measured 227-254; a body drawn in a gray tone 187-205, where the neutral hint spread over the
+# skin (33a855 p26 peach -> blue-gray, p31 paler) or took a man's hand (7e77e4 p46).
+CENSOR_SKIN = 220
 
 Box = tuple[int, int, int, int, str, float]  # x1, y1, x2, y2, label, score (page pixels)
 
@@ -247,11 +272,11 @@ class BodyPartDetector:
             (output,) = self.session.run(["output0"], {"images": data})
         return decode_yolo(output[0], self.labels, rgb.size, self.infer_size, conf)
 
-    def detect_views(self, image: Image.Image) -> list[Box]:
+    def detect_views(self, image: Image.Image, conf: float = MIN_SCORE) -> list[Box]:
         boxes = []
         for x0, y0, x1, y1 in page_views(image.size):
             view = image if (x0, y0, x1, y1) == (0, 0, *image.size) else image.crop((x0, y0, x1, y1))
-            boxes += [(a + x0, b + y0, c + x0, d + y0, lab, s) for a, b, c, d, lab, s in self.detect(view)]
+            boxes += [(a + x0, b + y0, c + x0, d + y0, lab, s) for a, b, c, d, lab, s in self.detect(view, conf)]
         return boxes
 
 
@@ -481,33 +506,74 @@ def ramp_band(luma: np.ndarray) -> np.ndarray:
     return np.clip(np.digitize(luma, RAMP_EDGES[:-1]) - 1, 0, len(RAMP_EDGES) - 2)
 
 
-def pubic_hair_mask(gray: np.ndarray, boxes: list[Box]) -> np.ndarray:
-    """Pubic hair patches: inside each `nopan` box of a light-skinned body, ink pixels closed and
-    opened with a ~15 px disc, kept where a patch is big enough and not mostly solid ink. Thin
-    outlines don't survive Cobra's 1/8 hint grid anyway; sleeves and balloons fail the ink share."""
+def _ink_patches(gray: np.ndarray, rect: tuple[int, int, int, int]):
+    """Ink patches of a light-skinned body inside `rect` (clipped to the page): yields (sub-slices,
+    gray crop, ink crop, patch mask) for each patch big enough and not mostly solid ink. Ink pixels
+    are closed and opened with a ~15 px disc; thin outlines don't survive Cobra's 1/8 hint grid
+    anyway, and sleeves and balloons fail the ink share. Nothing for a body drawn dark or tanned."""
     import cv2  # on the Space only (requirements.txt)
 
     h, w = gray.shape
-    out = np.zeros((h, w), bool)
+    x1, y1, x2, y2 = max(0, rect[0]), max(0, rect[1]), min(w, rect[2]), min(h, rect[3])
+    sub = gray[y1:y2, x1:x2]
+    if sub.size == 0 or np.percentile(sub, 75) < PUBIC_LIGHT_BODY:
+        return
     k = max(3, round(w * PUBIC_KERNEL))
     disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    ink = (sub < PUBIC_INK).astype(np.uint8)
+    patch = cv2.morphologyEx(cv2.morphologyEx(ink, cv2.MORPH_CLOSE, disc), cv2.MORPH_OPEN, disc)
+    n, comp, stats, _ = cv2.connectedComponentsWithStats(patch)
+    for i in range(1, n):
+        if stats[i, cv2.CC_STAT_AREA] < (2 * k) ** 2:
+            continue
+        part = comp == i
+        if ink[part].mean() <= PUBIC_MAX_INK:
+            yield (slice(y1, y2), slice(x1, x2)), sub, ink, part
+
+
+def pubic_hair_mask(gray: np.ndarray, boxes: list[Box]) -> np.ndarray:
+    """Pubic hair patches inside each `nopan` box of a light-skinned body (`_ink_patches`)."""
+    out = np.zeros(gray.shape, bool)
     for b in boxes:
-        if b[4] != PUBIC_BOX or b[5] < MIN_SCORE:
-            continue
-        x1, y1, x2, y2 = (int(v) for v in b[:4])
-        x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
-        sub = gray[y1:y2, x1:x2]
-        if sub.size == 0 or np.percentile(sub, 75) < PUBIC_LIGHT_BODY:
-            continue
-        ink = (sub < PUBIC_INK).astype(np.uint8)
-        patch = cv2.morphologyEx(cv2.morphologyEx(ink, cv2.MORPH_CLOSE, disc), cv2.MORPH_OPEN, disc)
-        n, comp, stats, _ = cv2.connectedComponentsWithStats(patch)
-        for i in range(1, n):
-            if stats[i, cv2.CC_STAT_AREA] < (2 * k) ** 2:
-                continue
-            part = comp == i
-            if ink[part].mean() <= PUBIC_MAX_INK:
-                out[y1:y2, x1:x2] |= part
+        if b[4] == PUBIC_BOX and b[5] >= MIN_SCORE:
+            for at, _, _, part in _ink_patches(gray, tuple(int(v) for v in b[:4])):
+                out[at] |= part
+    return out
+
+
+def censor_hair_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> np.ndarray:
+    """Pubic hair next to `anime_censor_detection` boxes (`CENSOR_LABEL`), for crotches booru_yolo
+    gives no `nopan` box. Ink patches (`_ink_patches`) in each box grown by `CENSOR_GROW`, kept when
+    they touch the box, lie mostly outside all boxes, are AnimeSeg background, aren't too light
+    (balloon text), sit on light skin (`CENSOR_GAPS`: a mosaic or toned shading is mid-gray) and
+    have white skin around them (`CENSOR_SKIN`)."""
+    import cv2  # on the Space only (requirements.txt)
+
+    h, w = gray.shape
+    ring = np.ones((4 * max(3, round(w * PUBIC_KERNEL)) + 1,) * 2, np.uint8)
+    out = np.zeros((h, w), bool)
+    found = [tuple(int(v) for v in b[:4]) for b in boxes if b[4] == CENSOR_LABEL and b[5] >= CENSOR_SCORE]
+    inside = np.zeros((h, w), bool)
+    for x1, y1, x2, y2 in found:
+        inside[max(0, y1) : y2, max(0, x1) : x2] = True
+    for x1, y1, x2, y2 in found:
+        m = int(max(CENSOR_GROW * max(x2 - x1, y2 - y1), CENSOR_MIN_GROW * w))
+        for at, sub, ink, part in _ink_patches(gray, (x1 - m, y1 - m, x2 + m, y2 + m)):
+            box = np.zeros(part.shape, bool)
+            box[max(0, y1 - at[0].start) : y2 - at[0].start, max(0, x1 - at[1].start) : x2 - at[1].start] = True
+            gaps = sub[part & (ink == 0)]
+            around = sub[(cv2.dilate(part.astype(np.uint8), ring) > 0) & ~part & (ink == 0)]
+            if (
+                (part & box).any()
+                and inside[at][part].mean() <= CENSOR_INSIDE
+                and (labels[at][part] == 0).mean() >= CENSOR_BACKGROUND
+                and np.median(sub[part]) <= CENSOR_MAX_GRAY
+                and gaps.size
+                and np.median(gaps) >= CENSOR_GAPS
+                and around.size
+                and np.median(around) >= CENSOR_SKIN
+            ):
+                out[at] |= part
     return out
 
 
@@ -617,6 +683,7 @@ class SkinHinter:
         self._heads: BodyPartDetector | None = None
         self._tagger: DarkSkinTagger | None = None
         self._hands: BodyPartDetector | None = None
+        self._censor: BodyPartDetector | None = None
 
     def _models(self) -> tuple[BodyPartDetector, SkinSegmenter]:
         with self._lock:
@@ -639,6 +706,17 @@ class SkinHinter:
             if self._hands is None:
                 self._hands = BodyPartDetector(HAND_REPO, HAND_MODEL, HAND_REVISION)
             return self._hands
+
+    def censor_boxes(self, page: Image.Image) -> list[Box]:
+        """`anime_censor_detection` boxes (all views, at `CENSOR_SCORE`); empty on any error."""
+        try:
+            with self._lock:
+                if self._censor is None:
+                    self._censor = BodyPartDetector(CENSOR_REPO, CENSOR_MODEL, CENSOR_REVISION)
+            return [b for b in self._censor.detect_views(page, CENSOR_SCORE) if b[4] == CENSOR_LABEL]
+        except Exception as exc:
+            log.warning("Censor detection skipped: %s", exc)
+            return []
 
     def dark_bodies(self, page: Image.Image, labels: np.ndarray) -> np.ndarray:
         """Skin of dark-skinned characters (`head_flood` from each head the tagger calls
@@ -686,10 +764,10 @@ class SkinHinter:
             return POOL_COLOR
 
     def inputs(self, page: Image.Image) -> tuple[list[Box], np.ndarray, np.ndarray]:
-        """The model outputs a hint is built from: booru_yolo boxes, AnimeSeg labels and the tagged
-        dark bodies (`dark_bodies`). Raises on model errors."""
+        """The model outputs a hint is built from: booru_yolo boxes plus `censor_boxes`, AnimeSeg
+        labels and the tagged dark bodies (`dark_bodies`). Raises on booru_yolo or AnimeSeg errors."""
         detector, segmenter = self._models()
-        boxes = detector.detect_views(page)
+        boxes = detector.detect_views(page) + self.censor_boxes(page)
         labels = segmenter.labels(page)
         return boxes, labels, self.dark_bodies(page, labels)
 
@@ -699,7 +777,10 @@ class SkinHinter:
             t = time.perf_counter()
             boxes, labels, dark = self.inputs(page)
             mask, flat, stats = hint_mask(page, boxes, labels, dark)
-            pubic = pubic_hair_mask(np.asarray(page.convert("L")), boxes)
+            gray = np.asarray(page.convert("L"))
+            pubic = pubic_hair_mask(gray, boxes)
+            if mask.any() or pubic.any():  # a page's first hint shifts all its colors (7e77e4 p48)
+                pubic |= censor_hair_mask(gray, boxes, labels)
             log.info(
                 "Skin hint: %.1f%% of the page, %.1f%% dark skin, %.1f%% tagged dark bodies, "
                 "%.2f%% pubic hair (%.1fs)",
