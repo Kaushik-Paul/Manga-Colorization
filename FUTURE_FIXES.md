@@ -25,6 +25,9 @@ Repeat these checks for speed changes and compare actual Hub charges under the s
 This baseline predates the clothes fix ([PR #88](https://github.com/Kaushik-Paul/Manga-Colorization/pull/88)),
 which adds CPU time to the pass after a job: hair and clothes together took 51.7 s for Shinkansen's 66 pages.
 The censor detector (2026-12-19) adds about 0.6 s of skin-hint CPU per page.
+On 2026-12-19 the same ZIP took 443.6 s worker time, 135.4 s GPU function time and 147.6 s of Hub
+quota (3.28 s/page). The extra worker time is the clothes fix plus the censor detector (not timed
+apart); the GPU pass is unchanged.
 
 ## CPU experiments · untested
 
@@ -49,7 +52,7 @@ sorted by severity:
 
 | Severity | Issue | Example | What to check |
 |---|---|---|---|
-| Medium | Male pubic hair in the wrong color | `0be05c` p18, p20 (red) | The censor detector finds the penis on p18, but AnimeSeg labels the hair class 11, not background; p20 has no box. `penis` boxes grayed mosaic penises (`QUALITY.md` → Pubic hair without a `nopan` box). d1d85f p45's cyan partly stays too. |
+| Medium | Male pubic hair in the wrong color | `0be05c` p18, p20 (red) | The censor detector finds the penis on p18, but AnimeSeg labels the hair class 11, not background; p20 has no box. `penis` boxes grayed mosaic penises (`QUALITY.md` → Pubic hair without a `nopan` box). d1d85f p45 stays teal (live check 2026-12-19). |
 | Medium | Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix seeds only clothes touching the torso box below a head, and misses unassigned heads. Rejected: a white cover garment as an anchor (2026-12-13); seeding anywhere in the body area (2026-12-19: half garments, a towel turned pink). p12's jeans are also drawn below the cover's gray range. Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
 | Medium | Blue skin | Netorase `50e2b5` p15 hands, p30 body | p15: the head detector misses his head (both found heads are the woman's). p30: his head tags 0.217 (gate 0.35), and at a 0.2 gate its flood covers the gray wall. Needs a model that segments dark skin, not a lower gate. |
 | Low | Black hair turns warm | `b6bf97` p30, Netorase p20 | Rare and mostly mild. Missing black cover anchor. Preserve brown hair on `7cefd9` p22 and red on `576b0e` p7. |
@@ -59,6 +62,7 @@ sorted by severity:
 | Low | One cover character claims most heads | `aab768`: clothes fix off for her | CCIP can't tell this artist's cast apart. A second identity signal (glasses, hair length) could bring the fix back. |
 | Low | Tan spills onto cap or hair | `2eb818` | Act only if the spill visibly changes colors. |
 | Low | Too few assigned heads | `b6bf97`, 26 of 416 assigned | Looks fine. Keep the 15-head minimum. |
+| Low | Pubic hair keeps a reddish tint | d1d85f `16d182` p11 (Cr +46 → +32 after the censor hint) | Reads dark reddish-brown, not red. Act only if more pages stay visibly red. |
 | Low | A page's first hint shifts all its colors | `7e77e4` p48 (wall mauve → lavender, 27 % of pixels) | The `nopan` pubic hint can be a page's only hint; the censor hint skips such pages. Act only if more pages like p48 show up. |
 
 For hair tests, replay `HairFixer.fix` on uncorrected pages. Gitei's 288 identity labels are in
