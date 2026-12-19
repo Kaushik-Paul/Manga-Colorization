@@ -1,6 +1,6 @@
 # Future fixes
 
-**Next step:** Time duplicate head detection on the Space CPU. No urgent quality issues. 2026-12-13: pubic hair hint shipped (PR #93); the other Medium issues need new detectors.
+**Next step:** Survey the 21 unchecked uploads of 2026-12-13 to 12-17 (contact sheets) for new defects, then time duplicate head detection on the Space CPU. 2026-12-19: the censor detector extends the pubic hair hint to pages without a `nopan` box.
 Read [AGENTS.md](AGENTS.md) for operating rules and [QUALITY.md](QUALITY.md) for past experiments.
 
 **GPU budget:** 40 minutes/day shared across Spaces. Keep the 3-minute reserve. Check live
@@ -24,6 +24,7 @@ All 48 images and the extra file matched byte for byte, with identical names and
 Repeat these checks for speed changes and compare actual Hub charges under the same settings.
 This baseline predates the clothes fix ([PR #88](https://github.com/Kaushik-Paul/Manga-Colorization/pull/88)),
 which adds CPU time to the pass after a job: hair and clothes together took 51.7 s for Shinkansen's 66 pages.
+The censor detector (2026-12-19) adds about 0.6 s of skin-hint CPU per page.
 
 ## CPU experiments · untested
 
@@ -48,9 +49,9 @@ sorted by severity:
 
 | Severity | Issue | Example | What to check |
 |---|---|---|---|
-| Medium | Pubic hair in the wrong color where no `nopan` box | `0be05c` p18, 20, 24; `d1d85f` p24, p45 (cyan) | The neutral hint fixes boxed pages (`QUALITY.md` → Survey 2026-12-13). Unboxed ones need a detector. Watch pages first hinted by it shifting color (7e77e4 p48). |
+| Medium | Male pubic hair in the wrong color | `0be05c` p18, p20 (red) | The censor detector finds the penis on p18, but AnimeSeg labels the hair class 11, not background; p20 has no box. `penis` boxes grayed mosaic penises (`QUALITY.md` → Pubic hair without a `nopan` box). d1d85f p45's cyan partly stays too. |
 | Medium | Garment color drift | `84bfce` p12 red jeans, p14 orange tee; `432f8b` p22 | The clothes fix misses heads beside their clothes and unassigned heads. A white cover garment as an anchor was rejected (2026-12-13, `QUALITY.md`). Keep `432f8b` p35's gray object and `410d49` p83's two-tone skirt from getting worse. |
-| Medium | Blue skin | Netorase `50e2b5` p15 hands, p30 body | p15: his head isn't detected (head seed shares 0.07, 0.15). p30: his head is found but not tagged dark. Needs a better dark-skin detector. Guard against spills onto walls. |
+| Medium | Blue skin | Netorase `50e2b5` p15 hands, p30 body | p15: the head detector misses his head (both found heads are the woman's). p30: his head tags 0.217 (gate 0.35), and at a 0.2 gate its flood covers the gray wall. Needs a model that segments dark skin, not a lower gate. |
 | Low | Black hair turns warm | `b6bf97` p30, Netorase p20 | Rare and mostly mild. Missing black cover anchor. Preserve brown hair on `7cefd9` p22 and red on `576b0e` p7. |
 | Low | Missed heads | `576b0e` p48, `694fab` p25 | Turned or cropped heads. Check identity before recoloring. |
 | Low | Reddish hair edges | `576b0e` p21, 26, 48, 50 | Strands labeled background. Avoid dark clothing. |
