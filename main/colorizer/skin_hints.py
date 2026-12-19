@@ -34,6 +34,11 @@ tells bare from covered:
   patch rules (`censor_hair_mask`): the patch touches the box, lies mostly outside it, is AnimeSeg
   background and sits on white skin (not a mosaic or a body drawn in a gray tone). Only on pages
   with another hint: a page's first hint shifts all its colors.
+- Bodies AnimeSeg misses: on some styles (glossy skin in a gray tone, db9102) it labels no skin at
+  all, so no hint was built and the body came out gray or lavender. A bare box with almost no
+  AnimeSeg skin grows a mask from its own tone (`bare_flood`): a flood that follows smooth shading,
+  stopped by line art, other AnimeSeg labels and the anime-seg character mask (`segment.py`), which
+  keeps it off a gray wall the flood reached through a weak outline.
 
 Tested on 15 bad pages from 7 archives (2026-11-28): fixed white bare skin (Tenchou p27,
 Kaa-san p5) and purple legs (Osanazuma p20); clothes got no hint and kept their colors. The ramp
@@ -43,6 +48,7 @@ gray man -> brown, p10 and p18 heads brown, no hint on pages without a tagged da
 (2026-12-05, GPU A/B): p10's teal body and blue hands and p18's blue hand -> brown. Pubic hair
 (2026-12-13, GPU A/B on 17 pages of 3 archives): d1d85f p12, p14, p38, p42 -> dark gray. Censor
 boxes (2026-12-19, GPU A/B on 10 pages of 3 archives): d1d85f p24, p43, 0be05c p29, p32 -> dark gray.
+Bare-box floods (2026-12-19, GPU A/B on 8 pages): db9102's gray-lavender bodies -> tan on all 8.
 Everything runs on the Space's CPU, outside the GPU function. Any failure means "no hint".
 """
 
@@ -158,6 +164,15 @@ CENSOR_INSIDE = 0.8  # a patch mostly inside the boxes is the genitals or their 
 # skin measured 227-254; a body drawn in a gray tone 187-205, where the neutral hint spread over the
 # skin (33a855 p26 peach -> blue-gray, p31 paler) or took a man's hand (7e77e4 p46).
 CENSOR_SKIN = 220
+
+# Bodies AnimeSeg misses (`bare_flood`). db9102's bare boxes held 0-2 % AnimeSeg skin; boxes it
+# handles hold far more.
+FALLBACK_SKIN = 0.1  # a bare box with less AnimeSeg skin than this share grows its own mask
+FALLBACK_STEP = 2.0  # largest gray step between neighbors (blurred page): shading, not an edge
+FALLBACK_SEED = 8  # seeds: inner-box pixels within this of the inner box's median gray
+FALLBACK_TONES = (60, 250)  # grown pixels outside this gray range are ink or paper, not skin
+FALLBACK_CHARACTER = 0.5  # anime-seg character probability a grown pixel needs
+SEG_NOT_SKIN = (3, 4, 5, 6, 7, 9, 10, 11)  # AnimeSeg labels a flood never crosses (hair, clothes, ...)
 
 Box = tuple[int, int, int, int, str, float]  # x1, y1, x2, y2, label, score (page pixels)
 
@@ -577,6 +592,59 @@ def censor_hair_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> 
     return out
 
 
+def missed_bare_boxes(boxes: list[Box], labels: np.ndarray) -> list[Box]:
+    """Bare boxes (score >= MIN_SCORE) holding less than `FALLBACK_SKIN` AnimeSeg skin."""
+    out = []
+    for b in boxes:
+        if b[4] in BARE and b[5] >= MIN_SCORE:
+            x1, y1, x2, y2 = (max(0, int(v)) for v in b[:4])
+            inside = labels[y1:y2, x1:x2]
+            if inside.size and (inside == SEG_SKIN).mean() < FALLBACK_SKIN:
+                out.append(b)
+    return out
+
+
+def bare_flood(gray: np.ndarray, labels: np.ndarray, box: Box) -> np.ndarray:
+    """Skin grown from a bare box AnimeSeg missed. Seeds are inner-box pixels (the middle 60 %)
+    near its median gray; the flood (cv2 floating range) follows neighbors within `FALLBACK_STEP`,
+    so smooth shading and glossy highlights join while line art (darker than the skin by 50,
+    dilated) and AnimeSeg's non-skin labels stop it, inside the box grown by its long side. A fixed
+    tone range missed most of a glossy body (db9102 p44: 19-27 % of the box within +-20)."""
+    import cv2  # on the Space only (requirements.txt)
+
+    h, w = gray.shape
+    x1, y1, x2, y2 = (int(v) for v in box[:4])
+    s = max(x2 - x1, y2 - y1)
+    blur = cv2.GaussianBlur(np.ascontiguousarray(gray, np.uint8), (0, 0), 1.5 * w / 1200)
+    iy, ix = (y2 - y1) // 5, (x2 - x1) // 5
+    inner = (slice(max(0, y1 + iy), max(0, y2 - iy)), slice(max(0, x1 + ix), max(0, x2 - ix)))
+    if blur[inner].size == 0:
+        return np.zeros((h, w), bool)
+    tone = float(np.median(blur[inner]))
+    lines = (gray < min(110, tone - 50)).astype(np.uint8)
+    barrier = cv2.dilate(lines, np.ones((3, 3), np.uint8), iterations=max(1, round(w / 800)))
+    barrier |= np.isin(labels, SEG_NOT_SKIN).astype(np.uint8)
+    fill = np.ones((h + 2, w + 2), np.uint8)  # nonzero: not filled (floodFill's mask convention)
+    fill[1 + max(0, y1 - s) : 1 + min(h, y2 + s), 1 + max(0, x1 - s) : 1 + min(w, x2 + s)] = 0
+    fill[1:-1, 1:-1] |= barrier
+    ys, xs = np.nonzero((np.abs(blur[inner].astype(np.float32) - tone) <= FALLBACK_SEED) & (barrier[inner] == 0))
+    stride = max(1, len(ys) // 40)
+    flags = 4 | cv2.FLOODFILL_MASK_ONLY | (255 << 8)
+    for y, x in zip(ys[::stride] + inner[0].start, xs[::stride] + inner[1].start, strict=True):
+        if not fill[y + 1, x + 1]:
+            cv2.floodFill(blur, fill, (int(x), int(y)), 0, FALLBACK_STEP, FALLBACK_STEP, flags)
+    lo, hi = FALLBACK_TONES
+    return (fill[1:-1, 1:-1] == 255) & (blur >= lo) & (blur <= hi)
+
+
+def fallback_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray, character: np.ndarray) -> np.ndarray:
+    """`bare_flood` from each of `boxes` (`missed_bare_boxes`), kept on the character mask."""
+    out = np.zeros(gray.shape, bool)
+    for b in boxes:
+        out |= bare_flood(gray, labels, b)
+    return out & (character >= FALLBACK_CHARACTER)
+
+
 def hint_image(
     page: Image.Image,
     mask: np.ndarray,
@@ -707,6 +775,17 @@ class SkinHinter:
                 self._hands = BodyPartDetector(HAND_REPO, HAND_MODEL, HAND_REVISION)
             return self._hands
 
+    def character(self, page: Image.Image) -> np.ndarray:
+        """anime-seg character probability (`segment.py`, shared with the palette guard); all zero
+        (nothing grown) on any error."""
+        try:
+            from main.colorizer.segment import get_segmenter
+
+            return get_segmenter().mask(page)
+        except Exception as exc:
+            log.warning("Character mask skipped: %s", exc)
+            return np.zeros((page.height, page.width), np.float32)
+
     def censor_boxes(self, page: Image.Image) -> list[Box]:
         """`anime_censor_detection` boxes (all views, at `CENSOR_SCORE`); empty on any error."""
         try:
@@ -778,14 +857,19 @@ class SkinHinter:
             boxes, labels, dark = self.inputs(page)
             mask, flat, stats = hint_mask(page, boxes, labels, dark)
             gray = np.asarray(page.convert("L"))
+            missed = missed_bare_boxes(boxes, labels)
+            grown = fallback_mask(gray, missed, labels, self.character(page)) & ~flat if missed else None
+            if grown is not None:
+                mask = mask | grown
             pubic = pubic_hair_mask(gray, boxes)
             if mask.any() or pubic.any():  # a page's first hint shifts all its colors (7e77e4 p48)
                 pubic |= censor_hair_mask(gray, boxes, labels)
             log.info(
                 "Skin hint: %.1f%% of the page, %.1f%% dark skin, %.1f%% tagged dark bodies, "
-                "%.2f%% pubic hair (%.1fs)",
+                "%.2f%% pubic hair, %.1f%% grown from missed bare boxes (%.1fs)",
                 *(100 * v for v in stats),
                 100 * float(pubic.mean()),
+                100 * float(grown.mean()) if grown is not None else 0.0,
                 time.perf_counter() - t,
             )
             if not (mask.any() or pubic.any()):
