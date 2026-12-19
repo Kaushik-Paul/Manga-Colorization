@@ -464,3 +464,43 @@ def test_hint_mask_rebuilds_the_hint_from_saved_inputs():
     dark[10:20, 10:20] = True
     mask, flat, _ = sh.hint_mask(page, [], np.zeros((300, 200), np.uint8), dark)
     assert mask[15, 15] and flat[15, 15] and mask.sum() == 100
+
+
+def _glossy_body(size=(400, 300)):
+    """A shaded disc (gray 150 at the rim to 245 in the middle) with a black outline on a gray wall."""
+    w, h = size
+    yy, xx = np.mgrid[:h, :w]
+    r = np.hypot(xx - 200, yy - 150)
+    gray = np.full((h, w), 170, np.uint8)
+    disc = r < 100
+    gray[disc] = (245 - 0.95 * r[disc]).astype(np.uint8)
+    gray[(r >= 100) & (r < 104)] = 0
+    return gray, disc
+
+
+def test_missed_bare_boxes_needs_a_bare_box_with_little_animeseg_skin():
+    labels = np.zeros((300, 400), np.uint8)
+    boxes = [(120, 70, 280, 230, "boob", 0.9), (0, 0, 50, 50, "bust", 0.9), (0, 0, 50, 50, "ass", 0.1)]
+    assert sh.missed_bare_boxes(boxes, labels) == [boxes[0]]
+    labels[70:230, 120:280] = sh.SEG_SKIN
+    assert sh.missed_bare_boxes(boxes, labels) == []
+
+
+def test_bare_flood_follows_shading_and_stops_at_line_art():
+    gray, disc = _glossy_body()
+    labels = np.zeros(gray.shape, np.uint8)
+    grown = sh.bare_flood(gray, labels, (150, 100, 250, 200, "boob", 0.9))
+    assert grown[disc].mean() > 0.8  # gray 150..245: no fixed tone range holds all of it
+    assert not grown[~disc].any()  # the wall (170, the rim's tone) is behind the outline
+
+
+def test_bare_flood_stops_at_non_skin_labels_and_fallback_needs_the_character():
+    gray, disc = _glossy_body()
+    labels = np.zeros(gray.shape, np.uint8)
+    labels[:, 260:] = 3  # hair
+    box = (150, 100, 250, 200, "boob", 0.9)
+    assert not sh.bare_flood(gray, labels, box)[:, 260:].any()
+    character = np.zeros(gray.shape, np.float32)
+    character[:, :200] = 1.0
+    grown = sh.fallback_mask(gray, [box], labels, character)
+    assert grown[:, :200].any() and not grown[:, 200:].any()

@@ -392,6 +392,26 @@ Read the part you need before a quality change or experiment, and add new findin
     p13 and p25, blue elsewhere; 5e4802 p20 skin almost white. c266e1 has no colored pages, so the
     heroine's hair varies (brown, black, red on p25, olive on p38) and a boy is blue-haired, as
     expected without anchors.
+- **Gray skin where AnimeSeg sees none (2026-12-19; page numbers from 1):** `/skin_hint_inputs` on
+  the gray pages of the Dec 15–17 survey. Three causes:
+  - db9102 (glossy skin in a gray tone, 1280×720 spreads): AnimeSeg labels 0–2 % skin inside
+    booru_yolo's bare boxes (0.75–0.93) and often no face, so no hint at all (p30, p44, p29, p59,
+    p60, p70, p84). Not resolution: half-page crops and 2× upscales gave the same.
+  - 0b721a p12, p28: AnimeSeg finds no skin and booru_yolo no bare box (head and `bust` only).
+    The colored faces are light peach; the page reads gray mostly from its own dense gray art.
+  - 1c89a4 p58: AnimeSeg labels 13 % skin, but booru_yolo gives no `boob` box for the huge breasts,
+    so the gate drops it. Its one pale cover also gives a near-neutral chroma (Cb −6, Cr +5).
+  - Shipped for the first cause (`skin_hints.bare_flood`): a bare box with < 10 % AnimeSeg skin grows
+    a mask from its inner tone. A fixed ±20 tone range covered only 19–27 % of p44's glossy boxes;
+    cv2's floating-range flood (step 2 on the blurred page) follows the shading, stopped by line
+    art, AnimeSeg's non-skin labels and the anime-seg character mask (without it, p44's flood ran
+    through a weak shoulder outline onto the gray strip between panels). Chroma: the series ramp.
+  - GPU A/B (8 db9102 pages, hints rebuilt offline, ~55 s): gray-lavender bodies → tan or peach on
+    p44, p29, p14, p45, p70, p71 and p32; p30 gray → khaki tan. Nothing worse. The shipped code
+    reproduces the tested masks exactly.
+  - Elsewhere it rarely fires: 2 of 16 sampled pages on 1c89a4 (p131's bare butt, a speck on p50),
+    1 of 16 on 33a855 (no visible pixels); p20 of db9102 (AnimeSeg works there) grows nothing. CPU:
+    anime-seg runs only on pages with such a box.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
