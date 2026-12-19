@@ -345,6 +345,12 @@ Read the part you need before a quality change or experiment, and add new findin
     rules grayed mosaic penises (0be05c p20, p21, p28); not used.
   - CPU: 0.6 s per page on 2 vCPUs (three views, same as booru_yolo). The full page alone (0.2 s)
     lost a third of p43's mask. No GPU change per page.
+  - Live check after the deploy (job `20261219-092200-16d182`, d1d85f re-uploaded, 45 pages): every
+    page with a crotch box against the Dec 6 run. Dark gray now: p12 (was purple), p13 (olive), p24
+    (green), p42 (cyan and orange mosaic), p43 (green and cyan); p38's magenta mosaic is faint pink;
+    p14 (orange) mostly dark brown. Left: p11 still dark reddish-brown (Cr +46 → +32), p45 still
+    teal. The other 19 boxed pages look as before. Cost: 147.6 s of Hub quota (3.28 s/page, Dec 12
+    2.91), GPU function 135.4 s; the GPU pass is unchanged, so likely day-to-day variance.
 - **Blue skin, third look (2026-12-19):** tagged each head on Netorase 50e2b5 p10, 13, 15, 30.
   - p15: the head detector doesn't find his head at all. The two heads it finds are the woman's;
     the tagger scores them 0.85 and 0.78 (he is in her crop), and the seed share rightly rejects them.
