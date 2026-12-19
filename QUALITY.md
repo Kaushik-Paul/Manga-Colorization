@@ -412,6 +412,13 @@ Read the part you need before a quality change or experiment, and add new findin
   - Elsewhere it rarely fires: 2 of 16 sampled pages on 1c89a4 (p131's bare butt, a speck on p50),
     1 of 16 on 33a855 (no visible pixels); p20 of db9102 (AnimeSeg works there) grows nothing. CPU:
     anime-seg runs only on pages with such a box.
+  - Live recheck (whole archive recolored after the deploy, job `a75e82`): tan bodies on p14, p29,
+    p30, p32, p44, p45, p47, p60, p61, p70, p71, p84, partly p64 and p76. Still gray or lavender on
+    about 10 pages: no bare box (p25, p81–p83), near-white glossy bodies the flood leaves out (gray
+    > 250: p58, p63, p91), faces only (p11, p39). p30 reads khaki and p23 more orange than before
+    (the series ramp is yellowish: Cb −16, Cr +9 at gray 200). Skin hints took 3.2–4.4 s per page
+    there, against 2.0–2.6 s on pages without a missed box (anime-seg). The merged covers (p1 and the
+    credits page p93) also turned on the hair fix there: 93 heads fixed on 55 pages, hair stays black.
 - **Arakure red hair: duplicate covers (2026-12-19; page numbers from 1):** `/identity_inputs` on all
   pages of 3f419e, 5e4802, 65825e and 437b02, `HairFixer`'s plan replayed offline on the colored
   archives. 3f419e's cover hair *is* black by the rule (Cb −2, Cr +5, 74 % darker than luma 60), but
@@ -421,7 +428,10 @@ Read the part you need before a quality change or experiment, and add new findin
   black if any member is (mean of the black ones), the own-similarity check against the closest
   member.
   - 3f419e: 63 heads assigned, 45 fixed on 23 pages; the wife's red or orange hair goes dark (p7,
-    p26, p27, p35 and more), the short-haired brown woman stays brown.
+    p8, p26 and more), the short-haired brown woman stays brown. Not fixed: p27 (assigned, but its
+    own CCIP similarity to the cover is 0.674, under the 0.68 gate, and its neighbors drifted red
+    too), p35 and two heads on p7 (unassigned, 0.58–0.67). 22 unassigned heads still have hair Cr ≥ 20;
+    some may be the second wife's brown.
   - 5e4802: 205 heads assigned (was 158), 33 fixed on 16 pages (was 7 on 5); the glasses
     girlfriend's red hair on p24 and p37 goes dark, the brown bob girl unchanged.
   - 65825e (one heroine on six covers, dark brown, near black on p2): 45 fixes on 29 pages (was 18
@@ -429,6 +439,16 @@ Read the part you need before a quality change or experiment, and add new findin
   - 437b02: 13 fixes (was 11), the same pages plus p31, p52, p67, all barely visible. The blonde's
     silver heads stay silver (Low row).
   - Left: 422b47's teacher (not on a cover, no anchor), 88f4b9 p60 (not replayed).
+  - Live recheck (3f419e recolored after the deploy, job `d21e06`): the log shows 43 heads fixed on
+    23 pages; p7, p8 and p26 go dark, p27 and p35 stay red, as the replay predicted. The fixed hair is
+    a neutral dark gray (black chroma is capped at 6), darker and cooler than the cover's auburn-black.
+- **Survey of the 5 uploads of 2026-12-13 (2026-12-19; 378 pages; page numbers from 1):** contact
+  sheets, suspect pages at full size. 865b77 (pink skin, like its cover), e9df2f and d57b73 (Tamagou)
+  are clean. Found:
+  - Toned shading on light skin turns blue: 03ebf1 p23 blue nipples and gray-blue areolas (also
+    1c89a4 p15's areolas), 8a4ac1 p35 bright blue buttocks (spank marks drawn in a dark tone), p72
+    cyan buttocks and legs.
+  - 03ebf1 p24: semen colored yellow; the archive has a warm yellow cast throughout (its cover is warm).
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
