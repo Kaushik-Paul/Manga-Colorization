@@ -67,10 +67,13 @@ def test_hint_image_keeps_luminance_and_takes_chroma_from_the_ramp():
     assert abs(y - 180) <= 2 and abs(cb - 123) <= 2 and abs(cr - 137) <= 2
 
 
-def _hatch(gray: np.ndarray, x: int, y: int, size: int) -> None:
-    """Short dark strokes every 6 px, like hatched pubic hair (about a third ink)."""
-    for yy in range(y, y + size, 6):
+def _hatch(gray: np.ndarray, x: int, y: int, size: int, dense: bool = False) -> None:
+    """Short dark strokes, like hatched pubic hair: 2 px every 6 px (a third ink), or every 4 px with
+    a 1 px anti-aliased edge when `dense` (half ink, median gray dark like real hair)."""
+    for yy in range(y, y + size, 4 if dense else 6):
         gray[yy : yy + 2, x : x + size] = 30
+        if dense:
+            gray[yy + 2, x : x + size] = 150
 
 
 def test_pubic_hair_mask_finds_hatching_in_light_nopan_boxes_only():
@@ -97,6 +100,37 @@ def test_pubic_hair_mask_finds_hatching_in_light_nopan_boxes_only():
     line = np.full((400, 1280), 245, np.uint8)
     line[60:240, 150:152] = 20
     assert not sh.pubic_hair_mask(line, boxes[:1]).any()
+
+
+def test_censor_hair_mask_keeps_hair_beside_the_box_on_light_skin_only():
+    gray = np.full((400, 1280), 245, np.uint8)
+    labels = np.zeros((400, 1280), np.uint8)
+    boxes = [(160, 160, 200, 200, "pussy", 0.3)]
+    _hatch(gray, 100, 100, 70, dense=True)  # touches the box from above-left: hair
+    m = sh.censor_hair_mask(gray, boxes, labels)
+    assert m[110:150, 110:150].all() and not m[250:].any()
+    assert not sh.censor_hair_mask(gray, [(160, 160, 200, 200, "pussy", 0.1)], labels).any()  # weak box
+    assert not sh.censor_hair_mask(gray, [(160, 160, 200, 200, "nopan", 0.9)], labels).any()  # not a censor box
+    clothes = labels.copy()
+    clothes[100:170, 100:170] = 10  # AnimeSeg calls it clothes (jeans, a hand): left alone
+    assert not sh.censor_hair_mask(gray, boxes, clothes).any()
+    # the same hatching on mid-gray (a mosaic or toned shading) turned blue with a neutral hint
+    toned = np.full((400, 1280), 245, np.uint8)
+    toned[90:180, 90:180] = 175
+    _hatch(toned, 100, 100, 70, dense=True)
+    assert not sh.censor_hair_mask(toned, boxes, labels).any()
+    # white gaps, but the body around is drawn in a gray tone: the hint spread over that skin
+    body = np.full((400, 1280), 245, np.uint8)
+    body[40:240, 40:240] = 200
+    body[100:170, 100:170] = 245
+    _hatch(body, 100, 100, 70, dense=True)
+    assert not sh.censor_hair_mask(body, boxes, labels).any()
+    # a patch that doesn't reach the box, or lies inside it, is not the hair next to it
+    apart = [(185, 185, 225, 225, "pussy", 0.3)]
+    inside = [(95, 95, 175, 175, "pussy", 0.3)]
+    assert sh.censor_hair_mask(gray, [(150, 150, 190, 190, "pussy", 0.3)], labels).any()  # control
+    assert not sh.censor_hair_mask(gray, apart, labels).any()
+    assert not sh.censor_hair_mask(gray, inside, labels).any()
 
 
 def test_hint_image_gives_pubic_hair_a_neutral_chroma():
@@ -182,13 +216,13 @@ class _Det:
     def __init__(self, boxes):
         self.boxes = boxes
 
-    def detect_views(self, image):
+    def detect_views(self, image, conf=sh.MIN_SCORE):
         return self.boxes
 
 
-def _hinter(boxes, skin_share=1.0):
+def _hinter(boxes, skin_share=1.0, censor=()):
     h = sh.SkinHinter()
-    h._detector, h._segmenter = _Det(boxes), _Seg(skin_share)
+    h._detector, h._segmenter, h._censor = _Det(boxes), _Seg(skin_share), _Det(list(censor))
     return h
 
 
@@ -209,6 +243,42 @@ def test_hinter_body_needs_a_bare_box_and_never_raises():
     broken._models = lambda: 1 / 0
     assert broken.hint(page, sh.POOL_COLOR) is None
     assert broken.skin_color([page]) is sh.POOL_COLOR
+
+
+def test_hinter_adds_censor_boxes_and_survives_their_failure():
+    page = Image.new("RGB", (200, 300), (200, 200, 200))
+    h = _hinter([(0, 0, 200, 300, "boob", 0.9)], censor=[(10, 10, 30, 30, "pussy", 0.4), (5, 5, 9, 9, "penis", 0.9)])
+    boxes, _, _ = h.inputs(page)
+    assert boxes == [(0, 0, 200, 300, "boob", 0.9), (10, 10, 30, 30, "pussy", 0.4)]
+    h._censor = None
+    h._lock = _Raising()
+    assert h.censor_boxes(page) == []
+
+
+def test_hinter_adds_censor_hair_only_to_pages_with_another_hint():
+    gray = np.full((400, 1280), 245, np.uint8)
+    _hatch(gray, 100, 100, 70, dense=True)
+    page = Image.fromarray(gray).convert("RGB")
+    h = _hinter([], skin_share=0.0, censor=[(160, 160, 200, 200, "pussy", 0.3)])
+    assert h.hint(page, sh.POOL_COLOR) is None  # a page's first hint shifts all its colors
+    h._segmenter = _SmallFaceSeg()  # a face elsewhere gets a hint: now the hair gets one too
+    alpha = np.asarray(h.hint(page, sh.POOL_COLOR).getchannel("A"))
+    assert alpha[120, 120] == 255 and alpha[340, 650] == 255
+
+
+class _SmallFaceSeg:
+    def labels(self, image):
+        lab = np.zeros(image.size[::-1], np.uint8)
+        lab[300:380, 600:700] = 2
+        return lab
+
+
+class _Raising:
+    def __enter__(self):
+        raise RuntimeError("no model")
+
+    def __exit__(self, *exc):
+        return False
 
 
 def test_hinter_hints_faces_without_a_bare_box():
