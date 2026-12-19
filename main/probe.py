@@ -221,9 +221,10 @@ def colorize_pages(
 def skin_hint_inputs(page_files, reference_files, api_key=""):
     """API: /skin_hint_inputs. CPU only, no GPU quota. Per page, what `SkinHinter.hint` builds the
     hint from, so gates can be tuned offline with `skin_hints.hint_mask`: `<stem>_labels.png`
-    (AnimeSeg class per pixel), `<stem>_dark.png` (tagged dark bodies, 0/255) and `<stem>_hint.png`
-    (the hint the worker would use, if any). The JSON report holds the boxes per page and the
-    job's skin color from `reference_files`."""
+    (AnimeSeg class per pixel), `<stem>_dark.png` (tagged dark bodies, 0/255), `<stem>_character.png`
+    (anime-seg character probability, 0-255) and `<stem>_hint.png` (the hint the worker would use,
+    if any). The JSON report holds the boxes per page and the job's skin color from
+    `reference_files`."""
     if not auth.verify_internal(api_key):
         raise gr.Error("Unauthorized.")
     pages, refs = _open(page_files), _open(reference_files)
@@ -238,7 +239,9 @@ def skin_hint_inputs(page_files, reference_files, api_key=""):
         boxes, labels, dark = hinter.inputs(rgb)
         Image.fromarray(labels).save(out_dir / f"{stem}_labels.png")
         Image.fromarray(dark.astype("uint8") * 255).save(out_dir / f"{stem}_dark.png")
-        files += [str(out_dir / f"{stem}_labels.png"), str(out_dir / f"{stem}_dark.png")]
+        character = (_segmenter().mask(rgb) * 255).round().astype("uint8")
+        Image.fromarray(character).save(out_dir / f"{stem}_character.png")
+        files += [str(out_dir / f"{stem}_{kind}.png") for kind in ("labels", "dark", "character")]
         hint = hinter.hint(rgb, color)
         if hint is not None:
             hint.save(out_dir / f"{stem}_hint.png")
