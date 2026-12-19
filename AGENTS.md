@@ -149,7 +149,8 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    ceiling.
 5. Hair fix (CPU, after all pages, `colorizer/hair.py`, `JobOptions.hair_fix`, on): heads
    (anime_head_detection) get CCIP identity features, smoothed over each head's 10 most similar
-   heads on other pages and matched to the heads on the colored pages. Per character (≥ 15
+   heads on other pages and matched to the colored pages' heads (merged at CCIP ≥ 0.75, one
+   character; black if any is). Per character (≥ 15
    heads), the most common hair chroma per gray band is its profile; a character whose cover hair
    is black (≥ 70 % darker than luma 60, in a region no other cover head shares) takes the cover's
    chroma instead (at most 6). A head far from the profile, whose neighbors mostly match it (not

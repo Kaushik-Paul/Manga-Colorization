@@ -109,6 +109,19 @@ def test_black_haired_cover_character_overrides_a_drifted_majority():
     assert 0 not in todo and 1 in todo
 
 
+def test_cover_heads_of_one_character_are_merged():
+    rng = np.random.default_rng(3)
+    heads = [_head(i, (-6.0, 14.0)) for i in range(16)] + [_head(16 + i, (5.0, 0.0)) for i in range(4)]
+    for h in heads:
+        h.feature = h.feature + 0.01 * rng.standard_normal(2)
+    twins = np.array([[1.0, 0.0], [0.999, 0.04], [0.0, 1.0]])  # a cover and its textless copy, one other
+    black = {0: np.array([5.0, 0.0], np.float32), 1: np.array([5.0, 2.0], np.float32)}
+    todo, profiles = H.plan(heads, twins, black)
+    assert sorted(todo) == list(range(16))  # the twins no longer split every head below MARGIN
+    assert np.allclose(profiles[0], (5, 1)) and {c for items in todo.values() for _, c in items} == {0}
+    assert {h.character for h in heads} == {0}
+
+
 def test_black_hair_needs_dark_unshared_cover_hair():
     ycc = np.zeros((100, 100, 3), np.float32)
     ycc[..., 0], ycc[..., 1], ycc[..., 2] = 30, 128 + 16, 128  # dark, blue sheen

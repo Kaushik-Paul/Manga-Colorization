@@ -309,12 +309,27 @@ def plan(
     `black`: the cover's hair chroma of black-haired cover characters (`black_hair`); their
     profile is that color, and their heads that clearly look like the cover head are fixed without
     the neighbor vote (the neighbors drift the same way). Fills in `character` and `neighbors`."""
+    from main.colorizer.clothes import group_covers  # clothes imports this module
+
     black = black or {}
+    # Cover heads of one character (CCIP >= clothes.MERGE, e.g. a cover and its textless copy) are
+    # one character, as in the clothes fix: two near-equal covers split every head's identity below
+    # MARGIN, so none was assigned (3f419e: 0 of 190).
+    group = group_covers(covers)
+    ids = sorted(set(group))
+    members = [[i for i, g in enumerate(group) if g == gid] for gid in ids]
+    unit = covers / np.linalg.norm(covers, axis=1, keepdims=True)
+    covers = np.stack([unit[m].mean(0) for m in members])
+    black = {
+        c: np.mean([black[i] for i in m if i in black], axis=0).astype(np.float32)
+        for c, m in enumerate(members)
+        if any(i in black for i in m)
+    }
     features = np.stack([h.feature for h in heads])
     characters, nn, valid = assign(features, [h.page for h in heads], covers)
-    own = (features / np.linalg.norm(features, axis=1, keepdims=True)) @ (
-        covers / np.linalg.norm(covers, axis=1, keepdims=True)
-    ).T
+    own = np.stack(
+        [((features / np.linalg.norm(features, axis=1, keepdims=True)) @ unit[m].T).max(1) for m in members], 1
+    )
     for i, h in enumerate(heads):
         h.character = int(characters[i])
         h.neighbors = [int(j) for j, v in zip(nn[i], valid[i], strict=True) if v]
