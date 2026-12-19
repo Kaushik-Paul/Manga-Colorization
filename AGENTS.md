@@ -127,8 +127,9 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
    (solid ink such as a sleeve left out) is hinted a near-neutral dark. Where booru_yolo finds no
    `nopan` box, anime_censor_detection `pussy` boxes (≥ 0.2) do the same, keeping only patches that
    touch the box, lie mostly outside it, are AnimeSeg background and sit on white skin (mosaics and
-   bodies drawn in a gray tone turned blue or gray), and only on pages with another hint.
-   No GPU; models load on first use; a failure means no hint.
+   bodies drawn in a gray tone turned blue or gray), and only on pages with another hint. A bare
+   box AnimeSeg misses (< 10 % skin) grows a mask by a shading-following flood, clipped to the
+   anime-seg character mask. No GPU; models load on first use; a failure means no hint.
 1. Cobra colors a ~0.65 MP version of the page, guided by retrieved reference patches. The
    references are the archive's colored pages (top-k 2), the skin references (top-k 1, see
    below) and, if "Background variety" is on (off by default) or the archive has no colored
