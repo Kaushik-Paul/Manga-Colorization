@@ -371,6 +371,27 @@ Read the part you need before a quality change or experiment, and add new findin
     Unclear: 432f8b p49. p12 stays red (the tone range). Not shipped.
   - Seeding the cover garments the same way too widened the jeans' range to 82–170 and fixed p12,
     but that is luck in the range, not a rule.
+- **Survey of 19 uploads of 2026-12-15 to 12-17 (2026-12-19; 1,551 pages; page numbers from 1):** the
+  colored archives viewed as contact sheets (40 pages each), suspect pages at full size. Clean or
+  nearly: c52032, 159855, b4b72f, 9a1604, 719a5f, 0cb348, 2d96c1, 22b3e2. Findings, worst first:
+  - **Gray skin:** db9102 (two-page spreads, tan cover) leaves the heroine's whole body gray on about
+    20 of 93 pages (p30, p44; also p14, p29, p32, p45, p59, p60, p70, p71, p81–p84), while the man's
+    arm on the same page is pink. 0b721a (dense gray-tone art) comes out nearly gray, skin included,
+    on about 10 of 82 pages (p3, p9, p11–p13, p24, p28, p29, p52, p54). 1c89a4 (flat art, one pale
+    color page) has khaki or olive-gray bodies (p55, p58, p65, p69, p74, p79, p91) and blue areolas
+    on p15. Not yet checked whether the skin hints ran on these pages.
+  - **Dark hair turns red or orange, in Arakure's archives:** 3f419e's wife (dark brown hair on the
+    cover) is red or orange on p7, p26, p27 and p35; 5e4802's girlfriend red-brown on p24 and red on
+    p37; 88f4b9's teacher red in one panel of p60; 422b47's teacher (not on a cover) orange on p13,
+    red on p63, gray-blond on p68. The cover hair is dark brown, not black, so the black-cover rule
+    probably doesn't apply; not yet replayed.
+  - **Green or cyan genitals and mosaics:** green penis on 3f419e p42, 65825e p24 and db9102 p10
+    (mosaic); cyan on 0b721a p12; cyan or teal mosaics on 33a855 p17, p21, p33 and p41 (p33 also
+    turns her black tights teal-green).
+  - Milder: 437b02's blonde wife silver-white on p12, p19, p25, p31 and p36; b4b72f's jeans brown on
+    p13 and p25, blue elsewhere; 5e4802 p20 skin almost white. c266e1 has no colored pages, so the
+    heroine's hair varies (brown, black, red on p25, olive on p38) and a boy is blue-haired, as
+    expected without anchors.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
