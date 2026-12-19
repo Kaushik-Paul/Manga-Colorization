@@ -1,6 +1,6 @@
 # Future fixes
 
-**Next step:** Check db9102's next upload for the bare-box flood (shipped 2026-12-19), then replay the hair fix on 3f419e (red hair; `/identity_inputs`). The 5 uploads of 2026-12-13 are still unsurveyed; the 19 of 12-15 to 12-17 were surveyed on 2026-12-19.
+**Next step:** No High issues left. Check the next uploads of db9102-style art (bare-box flood) and Arakure (merged covers), both shipped 2026-12-19; then the Medium rows. The 5 uploads of 2026-12-13 are still unsurveyed; the 19 of 12-15 to 12-17 were surveyed on 2026-12-19.
 Read [AGENTS.md](AGENTS.md) for operating rules and [QUALITY.md](QUALITY.md) for past experiments.
 
 **GPU budget:** 40 minutes/day shared across Spaces. Keep the 3-minute reserve. Check live
@@ -52,7 +52,7 @@ sorted by severity:
 
 | Severity | Issue | Example | What to check |
 |---|---|---|---|
-| High | Dark hair turns red or orange | `3f419e` p7, p26, p27, p35; `5e4802` p24, p37; `88f4b9` p60; `422b47` p13, p63, p68 (teacher, not on a cover); milder: `b6bf97` p30, Netorase p20 | Arakure's archives. The cover hair is dark brown, not black, so the black-cover rule likely misses it; replay `HairFixer` on 3f419e. Preserve brown hair on `7cefd9` p22 and red on `576b0e` p7. |
+| Medium | Dark hair turns red or orange | `422b47` p13, p63, p68 (teacher, not on a cover); `88f4b9` p60; milder: `b6bf97` p30, Netorase p20 | 3f419e and 5e4802 fixed 2026-12-19 (duplicate covers merged in the hair fix). Left: characters not on a cover have no anchor; 88f4b9 not replayed. Preserve brown hair on `7cefd9` p22 and red on `576b0e` p7. |
 | Medium | Gray skin on light-drawn bodies | `0b721a` p12, p28 (~10 of 82); `1c89a4` p58, p74 (khaki), p15 (blue areolas) | db9102 fixed 2026-12-19 (bare-box flood). 0b721a: AnimeSeg sees no skin and booru_yolo no bare box; its gray is mostly the source's dense gray art. 1c89a4: no `boob` box for huge breasts (AnimeSeg does see the skin), and its pale cover gives near-neutral chroma (Cb −6, Cr +5). |
 | Medium | Male pubic hair in the wrong color | `0be05c` p18, p20 (red) | The censor detector finds the penis on p18, but AnimeSeg labels the hair class 11, not background; p20 has no box. `penis` boxes grayed mosaic penises (`QUALITY.md` → Pubic hair without a `nopan` box). d1d85f p45 stays teal (live check 2026-12-19). |
 | Medium | Green or cyan genitals and mosaics | `3f419e` p42, `65825e` p24, `db9102` p10 (green); `0b721a` p12, `33a855` p17, p21, p33, p41 (cyan mosaics) | `penis` boxes with the pubic-hair rules grayed mosaic penises (rejected 2026-12-19), but gray may beat green; test on these pages. |

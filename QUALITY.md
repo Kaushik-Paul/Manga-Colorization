@@ -412,6 +412,23 @@ Read the part you need before a quality change or experiment, and add new findin
   - Elsewhere it rarely fires: 2 of 16 sampled pages on 1c89a4 (p131's bare butt, a speck on p50),
     1 of 16 on 33a855 (no visible pixels); p20 of db9102 (AnimeSeg works there) grows nothing. CPU:
     anime-seg runs only on pages with such a box.
+- **Arakure red hair: duplicate covers (2026-12-19; page numbers from 1):** `/identity_inputs` on all
+  pages of 3f419e, 5e4802, 65825e and 437b02, `HairFixer`'s plan replayed offline on the colored
+  archives. 3f419e's cover hair *is* black by the rule (Cb −2, Cr +5, 74 % darker than luma 60), but
+  p1 and p50 are the same cover (with and without text), so every head was equally like both and
+  failed the 0.02 margin: 0 of 190 heads assigned, no fix. Shipped: cover heads at CCIP ≥ 0.75 are
+  one character (`clothes.group_covers`, as the clothes fix already did), with their mean feature;
+  black if any member is (mean of the black ones), the own-similarity check against the closest
+  member.
+  - 3f419e: 63 heads assigned, 45 fixed on 23 pages; the wife's red or orange hair goes dark (p7,
+    p26, p27, p35 and more), the short-haired brown woman stays brown.
+  - 5e4802: 205 heads assigned (was 158), 33 fixed on 16 pages (was 7 on 5); the glasses
+    girlfriend's red hair on p24 and p37 goes dark, the brown bob girl unchanged.
+  - 65825e (one heroine on six covers, dark brown, near black on p2): 45 fixes on 29 pages (was 18
+    on 17); dark brown gets a little darker, one red-drifted head goes dark. No visible regression.
+  - 437b02: 13 fixes (was 11), the same pages plus p31, p52, p67, all barely visible. The blonde's
+    silver heads stay silver (Low row).
+  - Left: 422b47's teacher (not on a cover, no anchor), 88f4b9 p60 (not replayed).
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
