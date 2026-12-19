@@ -313,6 +313,44 @@ Read the part you need before a quality change or experiment, and add new findin
     nothing gives his hands a tone. On p30 his head is found (tone 92, share 0.58), but the tagger
     doesn't score it dark. Growing from dark heads without the tagger was rejected on 2026-11-29
     (wrong on 109 pages). No new idea; no GPU spent.
+- **Pubic hair without a `nopan` box (2026-12-19; page numbers from 1):** deepghs
+  `anime_censor_detection` `censor_detect_v1.0_s` (MIT; `nipple_f`, `penis`, `pussy`), run on a
+  scratch CPU Space over d1d85f, 0be05c, 7e77e4 and 33a855 with booru_yolo and AnimeSeg. Its `pussy`
+  box finds the crotch on pages booru_yolo misses (d1d85f p24 at 0.236, p43, p45; 0be05c p28–p40).
+  The hair lies next to the box, so `_ink_patches` (the `nopan` patch rules) runs in the box grown by
+  1.5 × its long side (at least 5 % of the page width).
+  - Patches alone also took a jeans crotch (d1d85f p4), fingers (p18), SFX balloons (p19) and a
+    sneaker (p39). Kept only if the patch touches the box, is ≥ 50 % AnimeSeg background (jeans and
+    fingers had other labels) and has a median gray ≤ 220 (balloon text and outlines: 233–251).
+  - GPU A/B against the stored pages (9 pages, ~0.6 GPU min): better d1d85f p24 and p43 (green →
+    dark gray), 0be05c p29 (red) and p32 (teal). Worse d1d85f p19 (a red mosaic turned blue), 0be05c
+    p28 (the blush paler) and p47 (35 % of the page moved, skin grayer): their patches sat on mosaics
+    or toned shading. The median of a patch's non-ink pixels separates them: hair on light skin
+    192–241, mosaics and toned shading 163–185. Added: that median ≥ 190, and ≤ 80 % of the patch
+    inside the boxes (patches fully inside were the genitals or their mosaic).
+  - Second run (3 pages, ~0.2 GPU min): p28 keeps its blush, p29 and p32 still dark gray; p19 and p47
+    get no mask. Unchanged: d1d85f p41, p45 (p45's cyan partly stays).
+  - 7e77e4 (70 pages): one mask, p46, on SFX text over a man's gray hand; GPU: the fingers turned
+    slightly cooler, the rest of the page matched. 33a855 (45 pages, bodies drawn in a light gray
+    tone): masks on p26 (hair and mosaic), p31 (a skin crease) and p33 (a line by a mosaic, on a page
+    with no hint). GPU (2 pages, ~0.2 GPU min): p26's peach skin around the hair turned blue-gray
+    (14 % of the page moved), p31's skin paler. Worse.
+  - The skin right around a patch separates them: the median non-ink gray in a ring of two kernels
+    is 227–254 on every tested good page and 187–205 on all four bad ones. Added: that median ≥ 220.
+    Also, censor patches never give a page its first hint (it shifts the whole page, 7e77e4 p48).
+    With both, the 11 good pages keep exactly the masks tested on the GPU, and 7e77e4 and 33a855 get
+    none.
+  - Not caught: male pubic hair (0be05c p18, p20, red). On p18 the box finds the penis, but AnimeSeg
+    labels the hair class 11, not background; on p20 there is no box. `penis` boxes with the same
+    rules grayed mosaic penises (0be05c p20, p21, p28); not used.
+  - CPU: 0.6 s per page on 2 vCPUs (three views, same as booru_yolo). The full page alone (0.2 s)
+    lost a third of p43's mask. No GPU change per page.
+- **Blue skin, third look (2026-12-19):** tagged each head on Netorase 50e2b5 p10, 13, 15, 30.
+  - p15: the head detector doesn't find his head at all. The two heads it finds are the woman's;
+    the tagger scores them 0.85 and 0.78 (he is in her crop), and the seed share rightly rejects them.
+  - p30: the page scores 0.58, his head 0.217 (gate 0.35). On the old archives' tagged pages, a gate
+    of 0.2 would add only that head. But its flood (tone 92) covers the gray wall behind him (6 % of
+    the page) and still misses the other two dark men, whose heads aren't detected. Not used.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
