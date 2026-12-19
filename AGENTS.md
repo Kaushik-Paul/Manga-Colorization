@@ -251,7 +251,8 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
 - **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
-  scratch output in `output/` (gitignored) and clean it up when done.
+  scratch output in `output/` (gitignored). Once a fix is merged and its results are recorded,
+  delete its scratch files (downloads, probes, sheets); don't keep them for later work.
 - **UI work:**
   - Use `ui_dev` and check the page in a browser (Orca's browser, `orca-cli` skill) with
     screenshots.
