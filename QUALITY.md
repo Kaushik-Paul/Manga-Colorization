@@ -351,6 +351,20 @@ Read the part you need before a quality change or experiment, and add new findin
   - p30: the page scores 0.58, his head 0.217 (gate 0.35). On the old archives' tagged pages, a gate
     of 0.2 would add only that head. But its flood (tone 92) covers the gray wall behind him (6 % of
     the page) and still misses the other two dark men, whose heads aren't detected. Not used.
+- **Garment drift, third look (2026-12-19; page numbers from 1):** the production `HairFixer` was
+  replayed on the stored pages with `/identity_inputs` data (stub models; clothes only, since the
+  stored pages already have the hair fix). The base replay reproduces the recorded fixes exactly
+  (432f8b 12 pages, 410d49 9, 84bfce 3).
+  - Cause of 84bfce p12: the jeans don't touch the torso box under her head (her arm splits them
+    from the tee), so they are never seeded. They are also drawn at gray 78, just below the cover
+    garment's range (90–165, padded to 80).
+  - Variant: seed from every clothes piece in the head's own body area, not only pieces touching
+    the torso box (cover garments unchanged). New fixes: 84bfce p10 and p31 (red, gray → the cover's
+    blue jeans; right). Worse: 84bfce p16 and 432f8b p6 (only one leg, or the lower half of the
+    dress, recolored), 410d49 p13 and p63 (a towel and a patch under a hand turned the dress's pink).
+    Unclear: 432f8b p49. p12 stays red (the tone range). Not shipped.
+  - Seeding the cover garments the same way too widened the jeans' range to 82–170 and fixed p12,
+    but that is luck in the range, not a rule.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
