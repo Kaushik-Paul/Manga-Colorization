@@ -30,8 +30,9 @@ pages a day.
    testing happens on the Space. If something local might use more than ~1–2 GB RAM, don't run
    it; ask first. To try another model (for example a CPU detector), use a private scratch Space
    (free CPU hardware) behind a random key passed as a Space secret, and delete it when done.
-2. **Zero spend.** The only allowed costs are HF PRO (40 ZeroGPU min/day) and the GCS
-   always-free tier (5 GB in a US region, about 5k class A ops a month).
+2. **Zero spend.** The only allowed costs are HF PRO (40 ZeroGPU min/day), the GCS
+   always-free tier (5 GB in a US region, about 5k class A ops a month), and the owner's
+   Google AI Ultra Colab units (optional fallback behind `COLAB_FALLBACK=off` default).
    - Past the daily quota, ZeroGPU bills prepaid credits. Never let that happen.
    - Before spending GPU on a test, check the real quota (see GPU quota below) and say how much
      the test will use.
@@ -99,6 +100,7 @@ browser ◀── signed V4 download URL (exact file name via Content-Dispositio
 | `main/jobs.py` | `JobStore`, `Worker`, `JobOptions`: checkpoints, resume after restart, quota pauses, output encoding, packaging |
 | `main/gpu.py` | Model loading, caches, the `@spaces.GPU` function, the handoff endpoint |
 | `main/gpu_client.py` | How the worker reaches the GPU (self-call with `HF_TOKEN`) |
+| `main/colab.py` | Optional Colab GPU fallback (`COLAB_FALLBACK=off` default, shared `/content/pool/`, isolated for easy removal) |
 | `main/quota.py` | `HubQuota`: the real ZeroGPU quota from Hub billing, plus the reserve guard |
 | `main/quota_anchor.py` | `QuotaAnchor`: tiny GPU call (`/gpu_anchor`) that keeps the daily reset at 00:30 IST |
 | `main/storage.py` | `GCSStorage` / `LocalStorage` behind one protocol, the key `Layout`, signed URLs |

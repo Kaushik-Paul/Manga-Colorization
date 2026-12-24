@@ -66,13 +66,20 @@ QUOTA_RESERVE_S = settings.gpu_quota_reserve_minutes * 60
 QUOTA = HubQuota(os.environ.get("HF_TOKEN"), QUOTA_RESERVE_S, fallback=BUDGET)  # real ZeroGPU quota
 
 CALL_TIMES = ui.CallTimes()  # GPU call times for the job cards' ETA
+SPACE_GPU = _gpu_client()
+WORKER_GPU, WORKER_BUDGET = SPACE_GPU, QUOTA
+if settings.colab_fallback:
+    from main.colab import wrap_for_fallback
+
+    WORKER_GPU, WORKER_BUDGET = wrap_for_fallback(SPACE_GPU, QUOTA, settings, call_page_seconds=3.5)
+
 WORKER = Worker(
     STORE,
-    _gpu_client(),
+    WORKER_GPU,
     Path(settings.work_dir),
     chunk_size=settings.max_pages_per_call,
     on_progress=CALL_TIMES.record,
-    budget=QUOTA,
+    budget=WORKER_BUDGET,
     call_base_seconds=settings.gpu_base_seconds,
     call_page_seconds=3.5,
     character_mask=character_mask,
@@ -84,7 +91,7 @@ WORKER.start()
 
 def _start_quota_anchor() -> QuotaAnchor | None:
     """Daily tiny GPU call that keeps the quota reset at `QUOTA_ANCHOR_TIME` (Space only)."""
-    anchor, client = parse_anchor(settings.quota_anchor_time), WORKER.gpu
+    anchor, client = parse_anchor(settings.quota_anchor_time), SPACE_GPU
     token = os.environ.get("HF_TOKEN")
     if anchor is None or not token or not isinstance(client, SpaceGpuClient):
         return None

@@ -78,5 +78,10 @@ class Settings:
     max_reference_images: int = _int("MAX_REFERENCE_IMAGES", 64)
     max_image_pixels: int = _int("MAX_IMAGE_PIXELS", 40_000_000)
 
+    # Optional Colab GPU fallback (main/colab.py): off by default (exact ZeroGPU-only behavior).
+    colab_fallback: bool = os.environ.get("COLAB_FALLBACK", "off").lower() in {"1", "true", "on", "yes"}
+    colab_gpu: str = os.environ.get("COLAB_GPU", "T4")
+    colab_idle_stop_seconds: int = _int("COLAB_IDLE_STOP_SECONDS", 300)
+
 
 settings = Settings()
