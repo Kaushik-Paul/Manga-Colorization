@@ -796,3 +796,52 @@ def test_hair_prefetch_skips_pages_without_cover_heads_and_stops_on_cancel(env):
     Worker(store, CancelDuringPrefetchGpu(), tmp / "work", chunk_size=4, hair_fixer=BlockingFixer()).run_job(job2.id)
     assert store.get(job2.id).status == jobs.CANCELLED
     assert len(seen) == 1  # only the 1 in-flight page finished; the other 7 were skipped
+
+
+def test_monochrome_tinted_pages_stay_untouched_but_are_excluded_from_references(env):
+    from main.references import is_monochrome_tint
+
+    # Indigo duotone line art on white paper (like d7cc1c p2, p182)
+    indigo = Image.new("RGB", (120, 160), (255, 255, 255))
+    for y in range(20, 140, 6):
+        indigo.paste((40, 50, 170), (20, y, 100, y + 2))
+    assert is_monochrome_tint(indigo)
+
+    # Full-color page with only peach skin + black ink (like d7cc1c p178): must NOT be filtered
+    skin_and_black = Image.new("RGB", (120, 160), (255, 255, 255))
+    skin_and_black.paste((245, 195, 170), (20, 20, 100, 120))
+    skin_and_black.paste((15, 15, 15), (20, 120, 100, 145))
+    assert not is_monochrome_tint(skin_and_black)
+
+    # Solid-color cover: not white-paper line art
+    assert not is_monochrome_tint(Image.new("RGB", (120, 160), (200, 40, 40)))
+
+    storage, store, tmp = env
+    buf_indigo, buf_full = io.BytesIO(), io.BytesIO()
+    indigo.save(buf_indigo, "PNG")
+    skin_and_black.save(buf_full, "PNG")
+    archive = tmp / "duotone.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("1.png", buf_full.getvalue())  # real color cover
+        zf.writestr("2.png", buf_indigo.getvalue())  # indigo duotone inner cover
+        zf.writestr("3.jpg", _jpg(150))  # grayscale page
+
+    job = store.create(archive, "duotone.zip", JobOptions())
+    gpu = FakeGpu()
+    hair_refs = []
+
+    class RecordingFixer:
+        def fix(self, pages, gray, colored, references, hair=True, clothes=True, prefetch=None):
+            hair_refs.append(len(references))
+            return {}
+
+    run_all(store, gpu, tmp, hair_fixer=RecordingFixer())
+    done = store.get(job.id)
+    assert done.status == jobs.DONE and done.color_pages == 2 and done.to_color == 1
+    assert gpu.calls[0]["refs"] == 1  # only the real color cover, not the indigo duotone page
+    assert hair_refs == [1]
+
+    out = tmp / "out_duotone.zip"
+    storage.download_file(f"colorization/colored/{job.id}/duotone.zip", out)
+    with zipfile.ZipFile(out) as zf:
+        assert zf.read("2.png") == buf_indigo.getvalue()  # duotone page kept untouched byte-for-byte

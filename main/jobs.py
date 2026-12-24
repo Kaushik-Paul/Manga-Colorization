@@ -49,7 +49,7 @@ from main.colorizer.postprocess import (
     restore_original_detail,
 )
 from main.colorizer.skin_hints import cpu_threads, reuse_labels
-from main.references import color_fraction
+from main.references import color_fraction, is_monochrome_tint
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
 if TYPE_CHECKING:
@@ -702,7 +702,15 @@ class Worker:
         job = store.update(
             job_id, total_pages=len(pages), color_pages=len(color), to_color=len(gray), chunks_total=len(chunks)
         )
-        references = [by_index[i].open().convert("RGB") for i in pick_references(color)]
+        ref_color = [i for i in color if not is_monochrome_tint(by_index[i].open())]
+        if len(ref_color) < len(color):
+            log.info(
+                "Job %s: skipped %d monochrome-tinted color page(s) as references (%d full-color kept)",
+                job_id,
+                len(color) - len(ref_color),
+                len(ref_color),
+            )
+        references = [by_index[i].open().convert("RGB") for i in pick_references(ref_color)]
         skin = self._skin_references()
         palette = reference_palette(references) if self.character_mask and job.options.palette_guard else None
         hinter = self.skin_hinter if job.options.skin_hints else None
@@ -747,7 +755,9 @@ class Worker:
                     pending_finish = None
                     finish_wait += time.perf_counter() - t
 
-        hair_active = self.hair_fixer is not None and (job.options.hair_fix or job.options.clothes_fix) and bool(color)
+        hair_active = (
+            self.hair_fixer is not None and (job.options.hair_fix or job.options.clothes_fix) and bool(ref_color)
+        )
         hair_prefetch = (
             self.hair_fixer.start_prefetch(clothes=job.options.clothes_fix)
             if chunks and hair_active and hasattr(self.hair_fixer, "start_prefetch")
@@ -799,7 +809,7 @@ class Worker:
                         self._enqueue_hair_prefetch(
                             cpu,
                             hair_prefetch,
-                            color[:MAX_SERIES_REFERENCES],
+                            ref_color[:MAX_SERIES_REFERENCES],
                             chunks,
                             gray,
                             finished,
@@ -864,7 +874,7 @@ class Worker:
             self.budget.save()
         if hair_active:
             store.update(job_id, message="Fixing hair and clothes colors")
-            self._fix_hair(job, gray, color, by_index, taken, set(failed), prefetch=hair_prefetch)
+            self._fix_hair(job, gray, ref_color, by_index, taken, set(failed), prefetch=hair_prefetch)
         store.update(job_id, persist=True, status=PACKAGING, message="Building the colored archive")
         size = self._package(job, source, by_index)
         store.storage.delete_prefix(layout.chunks(job_id))
