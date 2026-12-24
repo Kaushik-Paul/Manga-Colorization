@@ -87,3 +87,23 @@ def test_paper_margin_mask_skips_corner_full_bleed_blob():
     src[80:, 80:] = 255
     mask = paper_margin_mask(src)
     assert mask.max() == 0.0
+
+
+def test_palette_drops_tiny_logo_clusters_and_guards_indigo_blue():
+    # Warm cover with a tiny 0.5 % cyan logo in the corner.
+    cover = _cover()
+    cover.paste((0, 220, 230), (0, 0, 10, 10))  # 100 / 20000 = 0.5 %
+    palette = reference_palette([cover])
+    assert palette is not None
+    # Cyan logo cluster must be dropped (no cool entry left).
+    assert (palette[:, 1] > -5).all()
+    # Cobalt/indigo blue (high Cb, near-zero Cr) is now caught too, while pink/magenta stays untouched.
+    indigo = Image.new("RGB", (60, 60), (95, 105, 195))
+    out, frac = guard_cool_colors(indigo, palette, lambda im: np.ones((im.height, im.width)))
+    assert frac > 0.9
+    cb0, _ = _ycc(indigo)
+    cb1, _ = _ycc(out)
+    assert cb1[0, 0] < cb0[0, 0] - 10
+    pink = Image.new("RGB", (60, 60), (240, 140, 195))
+    out_p, frac_p = guard_cool_colors(pink, palette, lambda im: np.ones((im.height, im.width)))
+    assert frac_p == 0.0 and out_p is pink
