@@ -49,7 +49,7 @@ from main.colorizer.postprocess import (
     restore_original_detail,
 )
 from main.colorizer.skin_hints import cpu_threads, reuse_labels
-from main.references import color_fraction, is_monochrome_tint
+from main.references import color_fraction, is_monochrome_tint, pick_bootstrap_references
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
 if TYPE_CHECKING:
@@ -711,10 +711,22 @@ class Worker:
                 len(ref_color),
             )
         references = [by_index[i].open().convert("RGB") for i in pick_references(ref_color)]
+        bootstrapped: list[Image.Image] = []
+        bootstrapped_done = bool(ref_color)
+        if not ref_color and finished:
+            bootstrapped = self._bootstrap_references(job, gray)
+            if bootstrapped:
+                references = bootstrapped
+                bootstrapped_done = True
+                log.info(
+                    "Job %s: restored %d chunk-0 bootstrap reference(s) for 0-cover archive",
+                    job_id,
+                    len(references),
+                )
         skin = self._skin_references()
         palette = reference_palette(references) if self.character_mask and job.options.palette_guard else None
         hinter = self.skin_hinter if job.options.skin_hints else None
-        skin_color = hinter.skin_color(references) if hinter else None
+        skin_color = hinter.skin_color(references if ref_color else []) if hinter else None
         finished_pages = len(finished)
         job = store.update(
             job_id,
@@ -797,6 +809,20 @@ class Worker:
                         drain_finish()
                         raise Cancelled
 
+                    if not bootstrapped_done and n > 0:
+                        drain_finish()
+                        bootstrapped = self._bootstrap_references(job, gray)
+                        bootstrapped_done = True
+                        if bootstrapped:
+                            references = bootstrapped
+                            if self.character_mask and job.options.palette_guard:
+                                palette = reference_palette(references)
+                            log.info(
+                                "Job %s: bootstrapped %d chunk-0 reference(s) for 0-cover archive",
+                                job_id,
+                                len(references),
+                            )
+
                     if job.options.chain:
                         drain_finish()
                     chain = self._chain_for(job, gray, chunk[0]) if job.options.chain else []
@@ -872,9 +898,24 @@ class Worker:
         self._check_cancel(job_id)
         if self.budget:
             self.budget.save()
+        if not bootstrapped_done:
+            bootstrapped = self._bootstrap_references(job, gray)
         if hair_active:
             store.update(job_id, message="Fixing hair and clothes colors")
             self._fix_hair(job, gray, ref_color, by_index, taken, set(failed), prefetch=hair_prefetch)
+        elif not ref_color and self.hair_fixer is not None and job.options.hair_fix and bootstrapped:
+            store.update(job_id, message="Fixing hair colors")
+            self._fix_hair(
+                job,
+                gray,
+                [],
+                by_index,
+                taken,
+                set(failed),
+                ref_images=bootstrapped,
+                clothes=False,
+                black_override=False,
+            )
         store.update(job_id, persist=True, status=PACKAGING, message="Building the colored archive")
         size = self._package(job, source, by_index)
         store.storage.delete_prefix(layout.chunks(job_id))
@@ -951,6 +992,16 @@ class Worker:
             if path is not None:
                 chain.append(Image.open(path).convert("RGB"))
         return chain
+
+    def _bootstrap_references(self, job: Job, gray: list[int]) -> list[Image.Image]:
+        """Cleanest finished pages from chunk 0, used as synthetic series references on 0-cover archives."""
+        chunk0 = []
+        for index in gray[: self.chunk_size]:
+            path = self._page_file(job, index)
+            if path is not None:
+                with Image.open(path) as img:
+                    chunk0.append(img.convert("RGB"))
+        return pick_bootstrap_references(chunk0)
 
     def _skin_references(self) -> list[Image.Image]:
         """Skin reference pages from storage (`Layout.skin_references`), in name order. One listing
@@ -1120,19 +1171,30 @@ class Worker:
         taken: set[str],
         failed: set[str],
         prefetch=None,
+        ref_images: list[Image.Image] | None = None,
+        clothes: bool | None = None,
+        black_override: bool = True,
     ) -> None:
         """Hair and clothes drift fix over the finished pages (CPU only). Changed pages are re-encoded in
         place; the checkpoints keep the uncorrected pages, so a resume runs the fix again."""
         pages = [i for i in gray if by_index[i].name not in failed and self._page_file(job, i) is not None]
-        references = [by_index[i].open().convert("RGB") for i in color[:MAX_SERIES_REFERENCES]]
-        kwargs = {"prefetch": prefetch} if prefetch is not None else {}
+        references = (
+            list(ref_images)
+            if ref_images is not None
+            else [by_index[i].open().convert("RGB") for i in color[:MAX_SERIES_REFERENCES]]
+        )
+        kwargs: dict = {}
+        if prefetch is not None:
+            kwargs["prefetch"] = prefetch
+        if not black_override:
+            kwargs["black_override"] = False
         fixed = self.hair_fixer.fix(
             pages,
             gray=lambda i: by_index[i].open(),
             colored=lambda i: Image.open(self._page_file(job, i)).convert("RGB"),
             references=references,
             hair=job.options.hair_fix,
-            clothes=job.options.clothes_fix,
+            clothes=job.options.clothes_fix if clothes is None else clothes,
             **kwargs,
         )
         for index, image in fixed.items():
