@@ -168,6 +168,10 @@ CENSOR_SKIN = 220
 CENSOR_ELLIPSE = 0.45  # genital skin hint: inscribed ellipse radii as a share of the censor box
 # AnimeSeg labels penises class 11 (misc foreground), so genital hints skip only hair, face parts and clothes.
 CENSOR_SKIN_SKIP = (3, 4, 5, 6, 7, 9, 10)
+# High-confidence censor boxes also seed connected AnimeSeg skin (e.g. a naked man's legs beside
+# his penis, where booru_yolo has no male bare class); padded slightly across thin line gaps.
+CENSOR_SKIN_SEED_SCORE = 0.5
+CENSOR_SKIN_SEED_PAD = 0.4
 
 # Bodies AnimeSeg misses (`bare_flood`). db9102's bare boxes held 0-2 % AnimeSeg skin; boxes it
 # handles hold far more.
@@ -511,13 +515,31 @@ def erode(mask: np.ndarray, k: int) -> np.ndarray:
 
 
 def gate_mask(skin: np.ndarray, boxes: list[Box]) -> np.ndarray:
-    """Eroded skin inside bare boxes and outside covered ones (a box both bare and covered is bare)."""
-    w = skin.shape[1]
+    """Eroded AnimeSeg skin inside bare boxes, plus any connected component of `(skin & ~covered)`
+    touching a bare box or a high-confidence censor box (`CENSOR_SKIN_SEED_SCORE`, padded slightly
+    so a thin outline next to a penis/pussy doesn't sever a naked limb). Covered boxes always
+    split and block growth (a box both bare and covered is bare); clothed pages with no bare or
+    high-confidence censor box get nothing."""
+    import cv2  # on the Space only (requirements.txt)
+
+    h, w = skin.shape
     k = max(3, int(w * 0.012)) | 1
-    eroded = erode(skin, k)
-    bare = box_mask(boxes, BARE, skin.shape)
-    covered = box_mask(boxes, COVERED, skin.shape) & ~bare
-    return eroded & bare & ~covered
+    bare = box_mask(boxes, BARE, (h, w))
+    covered = box_mask(boxes, COVERED, (h, w)) & ~bare
+    cens = np.zeros((h, w), bool)
+    for x1, y1, x2, y2, label, score in boxes:
+        if label in CENSOR_LABELS and score >= CENSOR_SKIN_SEED_SCORE:
+            px, py = int((x2 - x1) * CENSOR_SKIN_SEED_PAD), int((y2 - y1) * CENSOR_SKIN_SEED_PAD)
+            cens[max(0, int(y1) - py) : min(h, int(y2) + py), max(0, int(x1) - px) : min(w, int(x2) + px)] = True
+    seeds = bare | cens
+    if not seeds.any():
+        return np.zeros((h, w), bool)
+    clean_skin = skin & ~covered
+    _, comp = cv2.connectedComponents(clean_skin.astype(np.uint8), connectivity=4)
+    hit = np.unique(comp[seeds & clean_skin])
+    hit = hit[hit > 0]
+    grown = np.isin(comp, hit) if len(hit) else np.zeros((h, w), bool)
+    return erode(grown, k) | (erode(skin, k) & bare & ~covered)
 
 
 def blurred_luma(page: Image.Image, radius: float) -> np.ndarray:
@@ -949,7 +971,11 @@ def hint_mask(
     """(hinted pixels, pixels that take the flat chroma, (hinted, dark skin, tagged dark body) page
     shares) from `SkinHinter.inputs`. Pure, so hints can be rebuilt offline from saved inputs."""
     body = np.zeros(labels.shape, bool)
-    if any(b[4] in BARE and b[5] >= MIN_SCORE for b in boxes):
+    has_seed = any(
+        (b[4] in BARE and b[5] >= MIN_SCORE) or (b[4] in CENSOR_LABELS and b[5] >= CENSOR_SKIN_SEED_SCORE)
+        for b in boxes
+    )
+    if has_seed:
         body = gate_mask(labels == SEG_SKIN, boxes)
     luma = blurred_luma(page, max(1.0, page.width / 400))
     dark = dark_skin(labels, luma)
