@@ -449,6 +449,23 @@ Read the part you need before a quality change or experiment, and add new findin
     1c89a4 p15's areolas), 8a4ac1 p35 bright blue buttocks (spank marks drawn in a dark tone), p72
     cyan buttocks and legs.
   - 03ebf1 p24: semen colored yellow; the archive has a warm yellow cast throughout (its cover is warm).
+- **Blue patches on light skin, recheck and hole-fill A/B (2026-12-24; 4 pages, 31.2 s Hub quota):**
+  re-ran 03ebf1 p23 and 1c89a4 p15 on the current pipeline (`/colorize_pages`, bare-box flood from
+  2026-12-19) vs filling barrier-enclosed holes in `bare_flood` (ring ≥ 70 % grown skin; covered
+  3,261 / 3,387 of 03ebf1 p23's old blue nipple pixels).
+  - Current pipeline already fixes both: 03ebf1 p23 nipples go from (Cb +14..+21, Cr −22; 3,387
+    blue px) to (−10..−9, +13..+16; 0 blue px) — hinting the surrounding breasts guides Cobra to
+    color the enclosed areolas naturally without hinting them directly. 1c89a4 p15 areolas go from
+    (+4, −14; 8,392 blue px) to (−10, +19; 0 blue px).
+  - Filling enclosed holes in `bare_flood`: rejected. On 03ebf1 p23 the skin ramp at gray 170
+    pushed the nipples to (−19, +38), over-saturated compared with the current pipeline; on 1c89a4
+    p15 0.00 % of pixels moved > 8 chroma.
+  - Palette guard from skin references on no-cover archives (8a4ac1, offline CPU check): rejected.
+    `skin_01`–`skin_03` contain 5–7 % blue/cyan clothes/background pixels, so
+    `reference_palette(skin)` keeps entries at (14.9, −43.3), (15.7, −29.7) and (15.3, −15.0) and
+    leaves 8a4ac1 p72 cyan (median (6, −19) → (9, −15)). A warm-only palette without colored pages
+    would desaturate genuine blue clothes and hair. Blue patches remain only on no-cover archives
+    where booru_yolo misses bare skin (8a4ac1 p35, p72).
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
