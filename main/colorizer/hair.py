@@ -491,17 +491,26 @@ class HairFixer:
         hair: bool = True,
         clothes: bool = True,
         prefetch: HairPrefetch | None = None,
+        black_override: bool = True,
     ) -> dict[int, Image.Image]:
         """Corrected pages by index (only pages that changed): hair, and with `clothes` garments
         (`main/colorizer/clothes.py`), from one pass over the heads. Never raises: errors mean no fix."""
         try:
-            return self._fix(list(pages), gray, colored, references, hair, clothes, prefetch)
+            return self._fix(list(pages), gray, colored, references, hair, clothes, prefetch, black_override)
         except Exception as exc:
             log.warning("Hair fix skipped: %s", exc)
             return {}
 
     def _fix(
-        self, pages, gray, colored, references, do_hair=True, do_clothes=True, prefetch: HairPrefetch | None = None
+        self,
+        pages,
+        gray,
+        colored,
+        references,
+        do_hair=True,
+        do_clothes=True,
+        prefetch: HairPrefetch | None = None,
+        black_override: bool = True,
     ) -> dict[int, Image.Image]:
         t = time.perf_counter()
         covers, black, garments = [], {}, []
@@ -513,8 +522,9 @@ class HairFixer:
             offset = len(covers)
             covers.extend(prep_ref.covers)
             garments.extend(prep_ref.garments)
-            for local_i, chroma in prep_ref.black.items():
-                black[offset + local_i] = chroma
+            if black_override:
+                for local_i, chroma in prep_ref.black.items():
+                    black[offset + local_i] = chroma
         if not covers:
             return {}
         do_clothes = do_clothes and any(g.anchor for gs in garments for g in gs)
