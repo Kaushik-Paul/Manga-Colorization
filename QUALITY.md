@@ -507,6 +507,27 @@ Read the part you need before a quality change or experiment, and add new findin
     auburn-black, warm skin 42 % → 89 %); p93 blue pixels 10.5 % → 0.0 % (white-blue breasts and
     blue penis → warm peach, warm skin 10 % → 86 %); p82 blue 3.3 % → 0.1 % (indigo hair → dark,
     warm skin 26 % → 80 %, mild yellow cast on lower breasts from p183's yellow background).
+- **Survey of the 8 uploads of 2026-12-20 (2026-12-24; 951 pages; page numbers from 1):**
+  automated cool/green/dark-red/gray scan across all 951 pages, plus cover, sample and suspect
+  contact sheets inspected visually.
+  - Clean or nearly: `588ae0` (185p, Takasugi Kou — clean throughout), `7382f7` (108p, Chinpan-bu —
+    dark-skinned uncle stays warm brown and heroine's hair stays black; reddish pubic hair on p81),
+    `23a198` (43p — blue hair stays consistent; green sleeve on p29, one-panel brown hair drift on
+    p34), `927112` (22p — mostly clean; pale/grayish breasts on p3 and shoulders on p10–p11,
+    reddish pubic hair on p13, warm orange cast on p16).
+  - Found and fixed immediately: `d7cc1c` (184p, 4 monochrome-tinted inner covers poisoned references;
+    fixed in PR #111).
+  - New/recurring defects for `FUTURE_FIXES.md`:
+    - **Blue/cyan patches on light skin (`f97957`, `cf80c5`):** `f97957` (41p, cover has blue jeans
+      and a blue baby rattle so the palette guard allows `(22, −12)`/`(16, −10)` everywhere) turns
+      bare breasts, legs and fluids bright sky-blue on p9, p24, p29, p32, p37, p38. `cf80c5`
+      (160p, 0 colored pages) has blue/cyan skin and gray-blue bodies on p15, p22, p34, p63, p84
+      and green-blue thigh shading on p36 (like `8a4ac1`).
+    - **Pink/magenta cover bleed onto bodies (`82684a`):** 208p, mostly clean, but bright pink
+      cover sheets/bra bleed pink onto her entire body on p162 (milder p78, p189), plus gray-blue
+      face/crotch on p93, p139.
+    - **Reddish pubic hair (`7382f7` p81, `927112` p13, `f97957` p32, `cf80c5` p23):** still shows
+      up where `nopan`/`pussy` misses or sits on toned skin.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
