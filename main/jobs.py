@@ -17,8 +17,10 @@ same name, entry names, order and non-image files as the upload.
 
 from __future__ import annotations
 
+import contextvars
 import io
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -27,6 +29,7 @@ import time
 import traceback
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
@@ -44,7 +47,7 @@ from main.colorizer.postprocess import (
     reference_palette,
     restore_original_detail,
 )
-from main.colorizer.skin_hints import reuse_labels
+from main.colorizer.skin_hints import cpu_threads, reuse_labels
 from main.references import color_fraction
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
@@ -138,6 +141,13 @@ class GpuResult:
     images: list[Image.Image]  # raw model output per page, in input order
     gpu_seconds: float
     report: dict = field(default_factory=dict)
+
+
+@dataclass
+class _PreparedChunk:
+    entries: list[PageEntry]
+    sources: list[Image.Image]
+    hints: list[Image.Image | None] | None
 
 
 class GpuClient(Protocol):
@@ -632,36 +642,126 @@ class Worker:
             message="Colorizing",
         )
 
-        failed = list(job.failed_pages)
-        for n, chunk in enumerate(chunks):
-            self._check_cancel(job_id)
-            if self.budget:
-                wait = self.budget.wait_needed(self.call_estimate(len(chunk)))
-                if wait:
-                    self.budget.save()
-                    raise QuotaExceeded("Daily GPU budget reached", wait, reserve=True)
-            chain = self._chain_for(job, gray, chunk[0]) if job.options.chain else []
-            entries = [by_index[i] for i in chunk]
-            outputs, gpu_seconds, chunk_failed = self._colorize_chunk(
-                job, entries, references, chain, skin, palette, skin_color
-            )
-            self._save_chunk(job, chunk[0], entries, outputs, taken)
-            failed += chunk_failed
-            finished_pages += len(chunk)
-            if self.budget and gpu_seconds:
-                self.budget.record(gpu_seconds)
-                if n % 10 == 9:
-                    self.budget.save()
-            job = store.update(
+        enhance = PRESETS[job.options.color_preset]
+        log.info(
+            "Job %s: %d pages in %d calls (cpu_threads=%d, os_cpu=%s)",
+            job_id,
+            len(gray),
+            len(chunks),
+            cpu_threads(),
+            os.cpu_count(),
+        )
+        t_chunks = time.perf_counter()
+        gpu_wait, prep_wait, finish_wait = 0.0, 0.0, 0.0
+        stop_prep = threading.Event()
+
+        def stop_check() -> bool:
+            return stop_prep.is_set() or self.store.cancel_requested(job_id)
+
+        state = {"done": finished_pages, "gpu": job.gpu_seconds, "failed": list(job.failed_pages)}
+        pending_finish: Future[None] | None = None
+        next_prep: Future[_PreparedChunk | None] | None = None
+
+        def drain_finish() -> None:
+            nonlocal pending_finish, finish_wait
+            if pending_finish is not None:
+                t = time.perf_counter()
+                try:
+                    pending_finish.result()
+                finally:
+                    pending_finish = None
+                    finish_wait += time.perf_counter() - t
+
+        # Overlap CPU work (previous chunk's postprocess/upload + next chunk's skin hints) with
+        # the GPU call, using one background CPU thread so CPU tasks don't fight over cores.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="colorize-cpu") as cpu:
+
+            def submit_cpu(fn, *args):
+                ctx = contextvars.copy_context()
+                return cpu.submit(ctx.run, fn, *args)
+
+            try:
+                for n, chunk in enumerate(chunks):
+                    if self.store.cancel_requested(job_id):
+                        stop_prep.set()
+                        drain_finish()
+                        raise Cancelled
+                    if self.budget:
+                        wait = self.budget.wait_needed(self.call_estimate(len(chunk)))
+                        if wait:
+                            stop_prep.set()
+                            drain_finish()
+                            self.budget.save()
+                            raise QuotaExceeded("Daily GPU budget reached", wait, reserve=True)
+
+                    t = time.perf_counter()
+                    if next_prep is not None:
+                        prepared = next_prep.result()
+                        next_prep = None
+                    else:
+                        prepared = self._prepare_chunk([by_index[i] for i in chunk], skin_color, stop_check)
+                    prep_wait += time.perf_counter() - t
+                    if prepared is None:
+                        stop_prep.set()
+                        drain_finish()
+                        raise Cancelled
+
+                    if job.options.chain:
+                        drain_finish()
+                    chain = self._chain_for(job, gray, chunk[0]) if job.options.chain else []
+
+                    if n + 1 < len(chunks):
+                        next_entries = [by_index[i] for i in chunks[n + 1]]
+                        next_prep = submit_cpu(self._prepare_chunk, next_entries, skin_color, stop_check)
+
+                    t = time.perf_counter()
+                    raw_images, gpu_seconds, chunk_failed = self._call_gpu(job, prepared, references, chain, skin)
+                    gpu_wait += time.perf_counter() - t
+
+                    if self.budget and gpu_seconds:
+                        self.budget.record(gpu_seconds)
+                        if n % 10 == 9:
+                            self.budget.save()
+
+                    drain_finish()
+                    pending_finish = submit_cpu(
+                        self._finish_chunk,
+                        job,
+                        n,
+                        chunk[0],
+                        prepared,
+                        raw_images,
+                        gpu_seconds,
+                        chunk_failed,
+                        palette,
+                        enhance,
+                        taken,
+                        state,
+                    )
+
+                drain_finish()
+            except BaseException:
+                stop_prep.set()
+                if pending_finish is not None:
+                    try:
+                        drain_finish()
+                    except Exception:
+                        log.exception("Job %s: failed finishing previous chunk while aborting", job_id)
+                raise
+            finally:
+                stop_prep.set()
+
+        if chunks:
+            log.info(
+                "Job %s: %d calls wall=%.1fs (gpu=%.1fs, prep_wait=%.1fs, finish_wait=%.1fs)",
                 job_id,
-                persist=n % 10 == 9,  # job.json every 10 calls; chunk files are the real resume points
-                done_pages=finished_pages,
-                gpu_seconds=round(job.gpu_seconds + gpu_seconds, 1),
-                failed_pages=failed,
-                message="Colorizing",
+                len(chunks),
+                time.perf_counter() - t_chunks,
+                gpu_wait,
+                prep_wait,
+                finish_wait,
             )
-            if self.on_progress:
-                self.on_progress(job)
+        failed = state["failed"]
 
         self._check_cancel(job_id)
         if self.budget:
@@ -762,31 +862,40 @@ class Worker:
                 log.warning("Skipping skin reference %s: %s", key, exc)
         return images
 
-    def _colorize_chunk(
+    def _prepare_chunk(
         self,
-        job: Job,
         entries: list[PageEntry],
-        references: list[Image.Image],
-        chain: list[Image.Image],
-        skin: list[Image.Image] = (),
-        palette: np.ndarray | None = None,
         skin_color: SkinColor | None = None,
-    ) -> tuple[list[Image.Image], float, list[str]]:
-        """Returns final pages (source line art + model color), GPU seconds, failed entry names.
-        Retries transient errors; after that, pages are kept uncolored rather than dropped.
-        `skin_color`: the job's skin hint colors; with it (and a skin hinter), pages get skin hints."""
+        stop_check: Callable[[], bool] = lambda: False,
+    ) -> _PreparedChunk | None:
+        """Open a chunk's pages and compute CPU skin hints (bails early if `stop_check` trips)."""
         sources = [e.open() for e in entries]
         hints = None
         if skin_color is not None and self.skin_hinter is not None:
-            hints = [self.skin_hinter.hint(s.convert("RGB"), skin_color) for s in sources]
-            hints = hints if any(h is not None for h in hints) else None
-        enhance = PRESETS[job.options.color_preset]
+            raw_hints = []
+            for s in sources:
+                if stop_check():
+                    return None
+                raw_hints.append(self.skin_hinter.hint(s.convert("RGB"), skin_color))
+            hints = raw_hints if any(h is not None for h in raw_hints) else None
+        return _PreparedChunk(entries, sources, hints)
+
+    def _call_gpu(
+        self,
+        job: Job,
+        prepared: _PreparedChunk,
+        references: list[Image.Image],
+        chain: list[Image.Image],
+        skin: list[Image.Image] = (),
+    ) -> tuple[list[Image.Image] | None, float, list[str]]:
+        """Run one GPU call with transient-error retries. Returns (raw images or None, gpu_seconds, failed names)."""
+        rgb_sources = [s.convert("RGB") for s in prepared.sources]
         last_error: Exception | None = None
         for attempt in range(3):
             self._check_cancel(job.id)
             try:
                 result = self.gpu.colorize(
-                    [s.convert("RGB") for s in sources], references, chain, job.options, skin=skin, hints=hints
+                    rgb_sources, references, chain, job.options, skin=skin, hints=prepared.hints
                 )
             except Exception as exc:  # classify: quota waits, everything else retried
                 wait = quota_retry_after(str(exc))
@@ -796,11 +905,44 @@ class Worker:
                 log.warning("Job %s: GPU call failed (attempt %d): %s", job.id, attempt + 1, exc)
                 time.sleep(5 * (attempt + 1))
                 continue
-            pairs = zip(sources, result.images, strict=True)
-            finals = [restore_original_detail(src, self._guard(img, palette), enhance) for src, img in pairs]
-            return finals, result.gpu_seconds, []
-        log.error("Job %s: giving up on pages %s: %s", job.id, [e.name for e in entries], last_error)
-        return [s.convert("RGB") for s in sources], 0.0, [e.name for e in entries]
+            return result.images, result.gpu_seconds, []
+        log.error("Job %s: giving up on pages %s: %s", job.id, [e.name for e in prepared.entries], last_error)
+        return None, 0.0, [e.name for e in prepared.entries]
+
+    def _finish_chunk(
+        self,
+        job: Job,
+        n: int,
+        first: int,
+        prepared: _PreparedChunk,
+        raw_images: list[Image.Image] | None,
+        gpu_seconds: float,
+        chunk_failed: list[str],
+        palette: np.ndarray | None,
+        enhance,
+        taken: set[str],
+        state: dict,
+    ) -> None:
+        """Palette guard, detail merge, encoding, checkpoint upload, and progress update (CPU only)."""
+        if raw_images is None:
+            outputs = [s.convert("RGB") for s in prepared.sources]
+        else:
+            pairs = zip(prepared.sources, raw_images, strict=True)
+            outputs = [restore_original_detail(src, self._guard(img, palette), enhance) for src, img in pairs]
+        self._save_chunk(job, first, prepared.entries, outputs, taken)
+        state["failed"] = state["failed"] + chunk_failed
+        state["done"] += len(prepared.entries)
+        state["gpu"] = round(state["gpu"] + gpu_seconds, 1)
+        updated = self.store.update(
+            job.id,
+            persist=n % 10 == 9,  # job.json every 10 calls; chunk files are the real resume points
+            done_pages=state["done"],
+            gpu_seconds=state["gpu"],
+            failed_pages=state["failed"],
+            message="Colorizing",
+        )
+        if self.on_progress:
+            self.on_progress(updated)
 
     def _guard(self, image: Image.Image, palette: np.ndarray | None) -> Image.Image:
         """Palette guard (CPU only); a failure leaves the page as the model colored it."""

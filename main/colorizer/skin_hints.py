@@ -419,6 +419,7 @@ class _LabelCache:
     entries: dict[tuple, bytes] = field(default_factory=dict)
     remaining: int = 32 * 1024 * 1024
     hits: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 _label_cache: ContextVar[_LabelCache | None] = ContextVar("label_cache", default=None)
@@ -451,13 +452,16 @@ class SkinSegmenter:
         if cache is None:
             return self._predict(rgb)
         key = (self, rgb.size, hashlib.sha256(rgb.tobytes()).digest())
-        if packed := cache.entries.get(key):
-            cache.hits += 1
+        with cache.lock:
+            packed = cache.entries.get(key)
+            if packed is not None:
+                cache.hits += 1
+        if packed is not None:
             return np.frombuffer(zlib.decompress(packed), dtype=np.uint8).reshape(rgb.height, rgb.width)
         labels = self._predict(rgb)
-        if cache.remaining:
-            packed = zlib.compress(labels, level=1)
-            if len(packed) <= cache.remaining:
+        packed = zlib.compress(labels, level=1)
+        with cache.lock:
+            if len(packed) <= cache.remaining and key not in cache.entries:
                 cache.entries[key] = packed
                 cache.remaining -= len(packed)
         return labels

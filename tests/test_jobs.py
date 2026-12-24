@@ -573,3 +573,86 @@ def test_animeseg_reuses_exact_labels_across_stages_only_within_job(env):
         assert store.get(job.id).status == jobs.DONE
         assert segmenter.calls == 6 * n
         assert [call["pages"] for call in gpu.calls] == [4, 2]
+
+
+def test_cpu_prep_and_postprocess_overlap_with_gpu(env):
+    """Chunk N+1's skin hints and chunk N-1's postprocess run while the GPU processes chunk N."""
+    import threading
+
+    _, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=8), NAME, JobOptions())
+    prep_chunk1_started = threading.Event()
+    finish_chunk0_started = threading.Event()
+    overlaps = {"prep": False, "finish": False}
+
+    class OverlapHinter(FakeHinter):
+        def hint(self, page, color):
+            if self.pages == 4:  # first page of chunk 1
+                prep_chunk1_started.set()
+            return super().hint(page, color)
+
+    class OverlapGpu(FakeGpu):
+        def colorize(self, pages, references, chain, options, skin=(), hints=None):
+            call_idx = len(self.calls)
+            if call_idx == 0:
+                overlaps["prep"] = prep_chunk1_started.wait(timeout=2.0)
+            elif call_idx == 1:
+                overlaps["finish"] = finish_chunk0_started.wait(timeout=2.0)
+            return super().colorize(pages, references, chain, options, skin, hints)
+
+    def tracking_mask(im):
+        finish_chunk0_started.set()
+        return np.ones(im.size[::-1])
+
+    run_all(store, OverlapGpu(), tmp, skin_hinter=OverlapHinter(), character_mask=tracking_mask)
+    assert store.get(job.id).status == jobs.DONE
+    assert overlaps == {"prep": True, "finish": True}
+
+
+def test_overlap_keeps_finished_chunk_on_quota_stop_and_stops_prefetched_hints(env):
+    """When chunk 1 hits cancel or budget reserve, chunk 0 still saves cleanly and prefetched hints stop early."""
+    import threading
+
+    storage, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=12), NAME, JobOptions())
+    budget = Budget(storage, limit_seconds=4, per_call_overhead=0)  # chunk 0 fits (3s), chunk 1 does not
+    worker = Worker(
+        store,
+        FakeGpu(),
+        tmp / "work",
+        chunk_size=4,
+        budget=budget,
+        call_base_seconds=2,
+        call_page_seconds=0,
+        skin_hinter=FakeHinter(),
+    )
+    worker.run_job(job.id)
+    waiting = store.get(job.id)
+    assert waiting.status == jobs.WAITING_QUOTA and waiting.done_pages == 4
+    assert storage.list(f"colorization/jobs/{job.id}/chunks/")  # chunk 0 checkpoint was flushed before pausing
+
+    job2 = store.create(make_archive(tmp / "upload2.zip", n_gray=12), "b.zip", JobOptions())
+    hinted_pages = []
+    chunk1_hint_started = threading.Event()
+    release_chunk1_hint = threading.Event()
+
+    class BlockingChunk1Hinter(FakeHinter):
+        def hint(self, page, color):
+            idx = len(hinted_pages)
+            hinted_pages.append(idx)
+            if idx == 4:  # first page of chunk 1, prefetched during GPU 0
+                chunk1_hint_started.set()
+                release_chunk1_hint.wait(timeout=2.0)
+            return super().hint(page, color)
+
+    class CancelDuringGpu0(FakeGpu):
+        def colorize(self, pages, references, chain, options, skin=(), hints=None):
+            chunk1_hint_started.wait(timeout=2.0)
+            store.cancel(job2.id)
+            release_chunk1_hint.set()
+            return super().colorize(pages, references, chain, options, skin, hints)
+
+    Worker(store, CancelDuringGpu0(), tmp / "work", chunk_size=4, skin_hinter=BlockingChunk1Hinter()).run_job(job2.id)
+    paused = store.get(job2.id)
+    assert paused.status == jobs.CANCELLED and paused.done_pages == 4
+    assert len(hinted_pages) == 5  # page 4 finished, pages 5..7 skipped immediately on cancel
