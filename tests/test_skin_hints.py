@@ -44,6 +44,24 @@ def test_gate_mask_keeps_skin_in_bare_boxes_only():
     assert m[:, :100].all() and not m[:, 100:].any()
 
 
+def test_gate_mask_expands_connected_skin_from_bare_and_high_conf_censor_boxes():
+    # Two separate skin blobs: left blob (x 10..120) has a boob box at the top only;
+    # right blob (x 180..260) has a high-conf penis box slightly above it (within 0.4x pad).
+    skin = np.zeros((200, 300), bool)
+    skin[20:180, 10:120] = True
+    skin[80:180, 180:260] = True
+    boxes = [
+        (20, 20, 100, 70, "boob", 0.9),
+        (190, 45, 250, 75, "penis", 0.8),
+    ]
+    m = sh.gate_mask(skin, boxes)
+    assert m[150, 60]  # connected torso/legs below boob box are kept
+    assert m[130, 220]  # naked legs beside high-conf penis box are kept
+    # Weak censor box (< 0.5) does not seed skin on clothed pages.
+    m_weak = sh.gate_mask(skin, [(190, 45, 250, 75, "penis", 0.35)])
+    assert not m_weak.any()
+
+
 def _ycc(hint, xy):
     return hint.convert("RGB").convert("YCbCr").getpixel(xy)
 
