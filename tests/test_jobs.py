@@ -656,3 +656,143 @@ def test_overlap_keeps_finished_chunk_on_quota_stop_and_stops_prefetched_hints(e
     paused = store.get(job2.id)
     assert paused.status == jobs.CANCELLED and paused.done_pages == 4
     assert len(hinted_pages) == 5  # page 4 finished, pages 5..7 skipped immediately on cancel
+
+
+def test_hair_prefetch_overlaps_with_gpu_and_yields_to_chunk_prep(env):
+    """Hair prefetch runs during GPU calls, after high-priority chunk prep, and passes results into fix()."""
+    import threading
+
+    _, store, tmp = env
+    job = store.create(make_archive(tmp / "upload.zip", n_gray=8), NAME, JobOptions())
+    events = []
+    prefetch_page_started = threading.Event()
+    overlapped_gpu = {"ok": False}
+
+    class PrefetchSession:
+        def __init__(self, clothes):
+            self.clothes = clothes
+            self.failed = False
+            self.refs = {}
+            self.pages = {}
+
+        def prepare_reference(self, index, ref):
+            events.append(("ref", index))
+            self.refs[index] = True
+            return True
+
+        def finalize_references(self):
+            events.append(("finalize",))
+            return True
+
+        def prepare_page(self, index, page):
+            events.append(("page", index))
+            self.pages[index] = True
+            prefetch_page_started.set()
+            return True
+
+    class PrefetchingHairFixer:
+        def __init__(self):
+            self.received = None
+
+        def start_prefetch(self, clothes=True):
+            return PrefetchSession(clothes)
+
+        def fix(self, pages, gray, colored, references, hair=True, clothes=True, prefetch=None):
+            self.received = (list(pages), prefetch)
+            return {}
+
+    class TrackingHinter(FakeHinter):
+        def hint(self, page, color):
+            events.append(("hint", self.pages))
+            return super().hint(page, color)
+
+    class WaitingGpu(FakeGpu):
+        def colorize(self, pages, references, chain, options, skin=(), hints=None):
+            if len(self.calls) == 0:
+                overlapped_gpu["ok"] = prefetch_page_started.wait(timeout=2.0)
+            return super().colorize(pages, references, chain, options, skin, hints)
+
+    fixer = PrefetchingHairFixer()
+    run_all(store, WaitingGpu(), tmp, skin_hinter=TrackingHinter(), hair_fixer=fixer)
+    assert store.get(job.id).status == jobs.DONE
+    assert overlapped_gpu["ok"] is True
+    # High-priority chunk 1 hints (4..7) finished before low-priority hair prefetch started.
+    assert events.index(("hint", 7)) < events.index(("ref", 0))
+    pages_arg, prefetch = fixer.received
+    assert prefetch is not None and prefetch.refs == {0: True}
+    assert set(prefetch.pages) >= set(pages_arg[:4])
+
+
+def test_hair_prefetch_skips_pages_without_cover_heads_and_stops_on_cancel(env):
+    """When covers have no heads, page prefetch is skipped; cancel stops queued hair prefetch immediately."""
+    import threading
+
+    _, store, tmp = env
+
+    # 1. Cover has no heads -> finalize_references() returns False -> 0 page prefetches.
+    prepared_pages = []
+
+    class NoCoverSession:
+        failed = False
+
+        def prepare_reference(self, index, ref):
+            return True
+
+        def finalize_references(self):
+            return False
+
+        def prepare_page(self, index, page):
+            prepared_pages.append(index)
+            return True
+
+    class NoCoverFixer:
+        def start_prefetch(self, clothes=True):
+            return NoCoverSession()
+
+        def fix(self, pages, gray, colored, references, hair=True, clothes=True, prefetch=None):
+            return {}
+
+    job1 = store.create(make_archive(tmp / "no_cover_heads.zip", n_gray=4), NAME, JobOptions())
+    run_all(store, FakeGpu(), tmp, hair_fixer=NoCoverFixer())
+    assert store.get(job1.id).status == jobs.DONE and prepared_pages == []
+
+    # 2. Cancel during GPU 0 -> remaining idle hair prefetch pages do not run.
+    job2 = store.create(make_archive(tmp / "cancel_prefetch.zip", n_gray=8), "c.zip", JobOptions())
+    first_page_started = threading.Event()
+    release_first_page = threading.Event()
+    seen = []
+
+    class BlockingSession:
+        failed = False
+
+        def prepare_reference(self, index, ref):
+            return True
+
+        def finalize_references(self):
+            return True
+
+        def prepare_page(self, index, page):
+            seen.append(index)
+            if len(seen) == 1:
+                first_page_started.set()
+                release_first_page.wait(timeout=2.0)
+            return True
+
+    class BlockingFixer:
+        def start_prefetch(self, clothes=True):
+            return BlockingSession()
+
+        def fix(self, pages, gray, colored, references, hair=True, clothes=True, prefetch=None):
+            return {}
+
+    class CancelDuringPrefetchGpu(FakeGpu):
+        def colorize(self, pages, references, chain, options, skin=(), hints=None):
+            if len(self.calls) == 0:
+                first_page_started.wait(timeout=2.0)
+                store.cancel(job2.id)
+                release_first_page.set()
+            return super().colorize(pages, references, chain, options, skin, hints)
+
+    Worker(store, CancelDuringPrefetchGpu(), tmp / "work", chunk_size=4, hair_fixer=BlockingFixer()).run_job(job2.id)
+    assert store.get(job2.id).status == jobs.CANCELLED
+    assert len(seen) == 1  # only the 1 in-flight page finished; the other 7 were skipped

@@ -148,3 +148,87 @@ def test_recolor_changes_chroma_inside_the_region_only():
     assert abs(cb_in - 128) <= 2 and abs(cr_in - 128) <= 2
     assert abs(y_in - colored.convert("YCbCr").getpixel((50, 50))[0]) <= 2  # luma kept
     assert out.getpixel((5, 5)) == colored.getpixel((5, 5))
+
+
+def test_prefetch_matches_direct_fix_and_skips_recomputing_models(monkeypatch):
+    from main.colorizer import clothes as C
+
+    monkeypatch.setattr(C, "MAX_SHARE", 1.0)
+    gray = np.full((300, 300), 255, np.float32)
+    labels = np.zeros((300, 300), np.uint8)
+    head = (100, 30, 200, 130, "head", 0.9)
+    gray[30:90, 100:200], labels[30:90, 100:200] = 20, H.SEG_HAIR
+    gray[90:130, 110:190], labels[90:130, 110:190] = 240, C.SEG_FACE
+    gray[130:280, 90:210], labels[130:280, 90:210] = 150, C.SEG_CLOTHES
+    gray[130:280, 88:90] = gray[130:280, 210:212] = gray[280:282, 88:212] = 0
+
+    def rgb(cb, cr):
+        ycc = np.stack([gray, np.full_like(gray, 128), np.full_like(gray, 128)], -1)
+        ycc[labels == C.SEG_CLOTHES, 1:] = 128 + np.array([cb, cr])
+        ycc = ycc.clip(0, 255).astype(np.uint8)
+        return Image.merge("YCbCr", [Image.fromarray(ycc[..., c]) for c in range(3)]).convert("RGB")
+
+    counts = {"heads": 0, "seg": 0, "ccip": 0}
+
+    class Heads:
+        def detect(self, image, conf):
+            counts["heads"] += 1
+            return [head]
+
+    class Seg:
+        def labels(self, image):
+            counts["seg"] += 1
+            return labels
+
+    class Ccip:
+        def feature(self, image):
+            counts["ccip"] += 1
+            return np.array([1.0, 0.0, 0.0], np.float32)
+
+    fixer = H.HairFixer(hinter=None)
+    fixer._models = lambda: (Heads(), Seg(), Ccip())
+    page = Image.fromarray(gray.astype(np.uint8))
+    ref, tan = rgb(1, 42), rgb(-15, 17)
+
+    direct = fixer.fix([0, 1, 2], gray=lambda i: page, colored=lambda i: tan, references=[ref])
+    assert sorted(direct) == [0, 1, 2]
+
+    # Full prefetch: fix() reuses every cover and page with zero extra model calls.
+    counts.update(heads=0, seg=0, ccip=0)
+    prefetch = fixer.start_prefetch(clothes=True)
+    assert prefetch.prepare_reference(0, ref)
+    assert prefetch.finalize_references() is True
+    for i in (0, 1, 2):
+        assert prefetch.prepare_page(i, page)
+    after_prefetch = dict(counts)
+    assert after_prefetch == {"heads": 4, "seg": 4, "ccip": 4}
+    via_prefetch = fixer.fix(
+        [0, 1, 2], gray=lambda i: page, colored=lambda i: tan, references=[ref], prefetch=prefetch
+    )
+    assert counts == after_prefetch
+    for i in (0, 1, 2):
+        np.testing.assert_array_equal(np.asarray(via_prefetch[i]), np.asarray(direct[i]))
+
+    # Partial prefetch: only page 0 prefetched, pages 1..2 computed lazily on fix().
+    counts.update(heads=0, seg=0, ccip=0)
+    partial = fixer.start_prefetch(clothes=True)
+    partial.prepare_reference(0, ref)
+    partial.finalize_references()
+    partial.prepare_page(0, page)
+    assert counts == {"heads": 2, "seg": 2, "ccip": 2}
+    via_partial = fixer.fix(
+        [0, 1, 2], gray=lambda i: page, colored=lambda i: tan, references=[ref], prefetch=partial
+    )
+    assert counts == {"heads": 4, "seg": 4, "ccip": 4}
+    for i in (0, 1, 2):
+        np.testing.assert_array_equal(np.asarray(via_partial[i]), np.asarray(direct[i]))
+
+
+def test_prefetch_swallows_model_errors():
+    fixer = H.HairFixer(hinter=None)
+    fixer._models = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    prefetch = fixer.start_prefetch(clothes=True)
+    page = Image.new("RGB", (64, 64), (200, 200, 200))
+    assert prefetch.prepare_reference(0, page) is False
+    assert prefetch.failed is True
+    assert prefetch.prepare_page(0, page) is False

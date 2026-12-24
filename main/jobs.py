@@ -28,8 +28,9 @@ import threading
 import time
 import traceback
 import zipfile
+from collections import deque
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
@@ -148,6 +149,80 @@ class _PreparedChunk:
     entries: list[PageEntry]
     sources: list[Image.Image]
     hints: list[Image.Image | None] | None
+
+
+class _CpuWorker:
+    """Single background CPU thread: high-priority tasks (chunk prep/finish) always run before
+    low-priority idle tasks (hair/clothes prefetch), one unit at a time so ONNX sessions never
+    contend for CPU cores and prefetch never delays the next GPU call."""
+
+    def __init__(self) -> None:
+        self._ctx = contextvars.copy_context()
+        self._cond = threading.Condition()
+        self._high: deque[tuple[Future, Callable, tuple]] = deque()
+        self._idle: deque[Callable[[], None]] = deque()
+        self._stop_idle = False
+        self._closing = False
+        self._thread = threading.Thread(target=self._run, name="colorize-cpu", daemon=True)
+
+    def __enter__(self) -> _CpuWorker:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        with self._cond:
+            self._stop_idle = True
+            self._closing = True
+            self._cond.notify_all()
+        self._thread.join()
+
+    def submit(self, fn: Callable, *args) -> Future:
+        fut: Future = Future()
+        with self._cond:
+            self._high.append((fut, fn, args))
+            self._cond.notify()
+        return fut
+
+    def add_idle(self, fn: Callable[[], None]) -> None:
+        with self._cond:
+            if not self._stop_idle:
+                self._idle.append(fn)
+                self._cond.notify()
+
+    def stop_idle(self) -> None:
+        with self._cond:
+            self._stop_idle = True
+            self._idle.clear()
+            self._cond.notify_all()
+
+    def _run(self) -> None:
+        self._ctx.run(self._loop)
+
+    def _loop(self) -> None:
+        while True:
+            with self._cond:
+                while not self._high and (self._stop_idle or not self._idle) and not self._closing:
+                    self._cond.wait()
+                if self._high:
+                    fut, fn, args = self._high.popleft()
+                    idle_fn = None
+                elif not self._stop_idle and self._idle:
+                    fut = None
+                    idle_fn = self._idle.popleft()
+                else:
+                    return
+            if fut is not None:
+                if not fut.set_running_or_notify_cancel():
+                    continue
+                try:
+                    fut.set_result(fn(*args))
+                except BaseException as exc:
+                    fut.set_exception(exc)
+            else:
+                try:
+                    idle_fn()
+                except Exception:
+                    log.exception("Background CPU prefetch task failed")
 
 
 class GpuClient(Protocol):
@@ -672,24 +747,29 @@ class Worker:
                     pending_finish = None
                     finish_wait += time.perf_counter() - t
 
-        # Overlap CPU work (previous chunk's postprocess/upload + next chunk's skin hints) with
-        # the GPU call, using one background CPU thread so CPU tasks don't fight over cores.
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="colorize-cpu") as cpu:
+        hair_active = self.hair_fixer is not None and (job.options.hair_fix or job.options.clothes_fix) and bool(color)
+        hair_prefetch = (
+            self.hair_fixer.start_prefetch(clothes=job.options.clothes_fix)
+            if chunks and hair_active and hasattr(self.hair_fixer, "start_prefetch")
+            else None
+        )
 
-            def submit_cpu(fn, *args):
-                ctx = contextvars.copy_context()
-                return cpu.submit(ctx.run, fn, *args)
-
+        # Overlap CPU work (previous chunk's postprocess/upload, next chunk's skin hints, and
+        # lower-priority hair/clothes head+CCIP prefetch) with GPU calls on one background thread
+        # so CPU tasks don't fight over cores and prefetch never delays the next GPU call.
+        with _CpuWorker() as cpu:
             try:
                 for n, chunk in enumerate(chunks):
                     if self.store.cancel_requested(job_id):
                         stop_prep.set()
+                        cpu.stop_idle()
                         drain_finish()
                         raise Cancelled
                     if self.budget:
                         wait = self.budget.wait_needed(self.call_estimate(len(chunk)))
                         if wait:
                             stop_prep.set()
+                            cpu.stop_idle()
                             drain_finish()
                             self.budget.save()
                             raise QuotaExceeded("Daily GPU budget reached", wait, reserve=True)
@@ -703,6 +783,7 @@ class Worker:
                     prep_wait += time.perf_counter() - t
                     if prepared is None:
                         stop_prep.set()
+                        cpu.stop_idle()
                         drain_finish()
                         raise Cancelled
 
@@ -712,7 +793,19 @@ class Worker:
 
                     if n + 1 < len(chunks):
                         next_entries = [by_index[i] for i in chunks[n + 1]]
-                        next_prep = submit_cpu(self._prepare_chunk, next_entries, skin_color, stop_check)
+                        next_prep = cpu.submit(self._prepare_chunk, next_entries, skin_color, stop_check)
+
+                    if n == 0 and hair_prefetch is not None:
+                        self._enqueue_hair_prefetch(
+                            cpu,
+                            hair_prefetch,
+                            color[:MAX_SERIES_REFERENCES],
+                            chunks,
+                            gray,
+                            finished,
+                            by_index,
+                            stop_check,
+                        )
 
                     t = time.perf_counter()
                     raw_images, gpu_seconds, chunk_failed = self._call_gpu(job, prepared, references, chain, skin)
@@ -724,7 +817,7 @@ class Worker:
                             self.budget.save()
 
                     drain_finish()
-                    pending_finish = submit_cpu(
+                    pending_finish = cpu.submit(
                         self._finish_chunk,
                         job,
                         n,
@@ -740,8 +833,10 @@ class Worker:
                     )
 
                 drain_finish()
+                cpu.stop_idle()
             except BaseException:
                 stop_prep.set()
+                cpu.stop_idle()
                 if pending_finish is not None:
                     try:
                         drain_finish()
@@ -750,6 +845,7 @@ class Worker:
                 raise
             finally:
                 stop_prep.set()
+                cpu.stop_idle()
 
         if chunks:
             log.info(
@@ -766,9 +862,9 @@ class Worker:
         self._check_cancel(job_id)
         if self.budget:
             self.budget.save()
-        if self.hair_fixer is not None and (job.options.hair_fix or job.options.clothes_fix) and color:
+        if hair_active:
             store.update(job_id, message="Fixing hair and clothes colors")
-            self._fix_hair(job, gray, color, by_index, taken, set(failed))
+            self._fix_hair(job, gray, color, by_index, taken, set(failed), prefetch=hair_prefetch)
         store.update(job_id, persist=True, status=PACKAGING, message="Building the colored archive")
         size = self._package(job, source, by_index)
         store.storage.delete_prefix(layout.chunks(job_id))
@@ -869,6 +965,8 @@ class Worker:
         stop_check: Callable[[], bool] = lambda: False,
     ) -> _PreparedChunk | None:
         """Open a chunk's pages and compute CPU skin hints (bails early if `stop_check` trips)."""
+        if stop_check():
+            return None
         sources = [e.open() for e in entries]
         hints = None
         if skin_color is not None and self.skin_hinter is not None:
@@ -966,6 +1064,43 @@ class Worker:
                 zf.writestr(path.name, data)
         self.store.storage.write_bytes(self.store.layout.chunk(job.id, first), buf.getvalue(), "application/zip")
 
+    @staticmethod
+    def _enqueue_hair_prefetch(
+        cpu: _CpuWorker,
+        prefetch,
+        ref_indices: list[int],
+        chunks: list[list[int]],
+        gray: list[int],
+        finished: set[int],
+        by_index: dict[int, PageEntry],
+        stop_check: Callable[[], bool],
+    ) -> None:
+        """Queue cover and page identity extraction as low-priority idle tasks behind GPU calls."""
+        gate = {"has_covers": True}
+
+        for r_idx, page_idx in enumerate(ref_indices):
+
+            def _prep_ref(r=r_idx, p=page_idx):
+                if not stop_check() and not prefetch.failed:
+                    prefetch.prepare_reference(r, by_index[p].open().convert("RGB"))
+
+            cpu.add_idle(_prep_ref)
+
+        def _finalize_refs():
+            if not stop_check() and not prefetch.failed:
+                gate["has_covers"] = prefetch.finalize_references()
+
+        cpu.add_idle(_finalize_refs)
+
+        page_order = [i for chunk in chunks for i in chunk] + [i for i in gray if i in finished]
+        for page_idx in page_order:
+
+            def _prep_page(p=page_idx):
+                if not stop_check() and not prefetch.failed and gate["has_covers"]:
+                    prefetch.prepare_page(p, by_index[p].open())
+
+            cpu.add_idle(_prep_page)
+
     def _fix_hair(
         self,
         job: Job,
@@ -974,11 +1109,13 @@ class Worker:
         by_index: dict[int, PageEntry],
         taken: set[str],
         failed: set[str],
+        prefetch=None,
     ) -> None:
         """Hair and clothes drift fix over the finished pages (CPU only). Changed pages are re-encoded in
         place; the checkpoints keep the uncorrected pages, so a resume runs the fix again."""
         pages = [i for i in gray if by_index[i].name not in failed and self._page_file(job, i) is not None]
         references = [by_index[i].open().convert("RGB") for i in color[:MAX_SERIES_REFERENCES]]
+        kwargs = {"prefetch": prefetch} if prefetch is not None else {}
         fixed = self.hair_fixer.fix(
             pages,
             gray=lambda i: by_index[i].open(),
@@ -986,6 +1123,7 @@ class Worker:
             references=references,
             hair=job.options.hair_fix,
             clothes=job.options.clothes_fix,
+            **kwargs,
         )
         for index, image in fixed.items():
             old = self._page_file(job, index)
