@@ -103,7 +103,21 @@ upload, and soft delete turned off (soft-deleted bytes are billed). The skin ref
 Optional variables (defaults in `main/config.py`): `GPU_QUOTA_RESERVE_MINUTES` (3),
 `DAILY_GPU_BUDGET_MINUTES` (36, fallback only), `QUOTA_ANCHOR_TIME` (`00:30`, `off` disables),
 `QUOTA_ANCHOR_TZ` (`Asia/Kolkata`), `QUOTA_ANCHOR_TOLERANCE_MINUTES` (60),
-`MAX_PAGES_PER_CALL` (16), `MAX_UPLOAD_MB` (1024), `STORAGE_PREFIX` (`colorization`).
+`MAX_PAGES_PER_CALL` (16), `MAX_UPLOAD_MB` (1024), `STORAGE_PREFIX` (`colorization`),
+`COLAB_FALLBACK` (`off`), `COLAB_GPU` (`T4`), `COLAB_IDLE_STOP_SECONDS` (`300`).
+
+### Optional Google Colab fallback (`COLAB_FALLBACK`)
+
+Off by default (exact ZeroGPU-only behavior). Set `COLAB_FALLBACK=on` and Space secret
+`COLAB_OAUTH_TOKEN_JSON` to continue jobs on a Google Colab GPU whenever ZeroGPU hits its
+reserve, returning to ZeroGPU automatically after the daily reset. Shares one Colab GPU across
+Spaces via `/content/pool/` (never touches manual browser notebooks) and stops the VM after
+`COLAB_IDLE_STOP_SECONDS` idle.
+
+To disable immediately: set `COLAB_FALLBACK=off` and remove `COLAB_OAUTH_TOKEN_JSON`. To remove
+the code permanently: delete `main/colab.py`, `tests/test_colab.py`, the `colab_*` fields in
+`main/config.py`, the 4-line hookup in `main/app.py`, and `websocket-client` from
+`requirements.txt` and `pyproject.toml`.
 
 ## Project layout
 
@@ -114,6 +128,7 @@ manga-colorization/
 │   ├── ui/                     # Gradio frontend: layout, handlers, job cards, theme, CSS, page script
 │   ├── gpu.py                  # Model, color library, caches, the @spaces.GPU function, handoff
 │   ├── gpu_client.py           # How background jobs reach the GPU (self-call with HF_TOKEN)
+│   ├── colab.py                # Optional Colab GPU fallback when ZeroGPU quota runs out (off by default)
 │   ├── jobs.py                 # Job store + worker: checkpoints, resume, quota/budget guards
 │   ├── storage.py              # GCS / local-folder storage, exact names, signed URLs
 │   ├── auth.py                 # Password, signed sessions, internal API key, login rate limit
