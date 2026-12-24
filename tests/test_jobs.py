@@ -845,3 +845,41 @@ def test_monochrome_tinted_pages_stay_untouched_but_are_excluded_from_references
     storage.download_file(f"colorization/colored/{job.id}/duotone.zip", out)
     with zipfile.ZipFile(out) as zf:
         assert zf.read("2.png") == buf_indigo.getvalue()  # duotone page kept untouched byte-for-byte
+
+
+def test_zero_cover_archive_bootstraps_chunk0_references_and_hair_fix(env):
+    from main.references import pick_bootstrap_references
+
+    # Clean warm peach page beats a blue-streaked page and a near-white page.
+    clean = Image.new("RGB", (120, 160), (235, 185, 160))
+    blue_bad = Image.new("RGB", (120, 160), (40, 160, 235))
+    blank = Image.new("RGB", (120, 160), (245, 245, 245))
+    picked = pick_bootstrap_references([blank, blue_bad, clean], max_refs=4)
+    assert len(picked) == 1
+
+    # On a 0-cover multi-chunk archive, chunk 0 runs with 0 refs, chunk 1 gets the clean chunk-0
+    # pages as series refs, and hair_fix runs with clothes=False and black_override=False.
+    _, store, tmp = env
+    archive = tmp / "nocover.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for i in range(1, 7):
+            zf.writestr(f"{i}.jpg", _jpg(150))
+
+    class WarmFakeGpu(FakeGpu):
+        def colorize(self, pages, references, chain, options, skin=(), hints=None):
+            self.calls.append({"pages": len(pages), "refs": len(references), "chain": len(chain), "skin": len(skin)})
+            return GpuResult(images=[Image.new("RGB", p.size, (230, 180, 155)) for p in pages], gpu_seconds=1.0)
+
+    hair_calls = []
+
+    class BootHairFixer:
+        def fix(self, pages, gray, colored, references, hair=True, clothes=True, black_override=True):
+            hair_calls.append({"refs": len(references), "hair": hair, "clothes": clothes, "black": black_override})
+            return {}
+
+    job = store.create(archive, "nocover.zip", JobOptions())
+    gpu = WarmFakeGpu()
+    run_all(store, gpu, tmp, hair_fixer=BootHairFixer())
+    assert store.get(job.id).status == jobs.DONE
+    assert [c["refs"] for c in gpu.calls] == [0, 4]
+    assert hair_calls == [{"refs": 4, "hair": True, "clothes": False, "black": False}]
