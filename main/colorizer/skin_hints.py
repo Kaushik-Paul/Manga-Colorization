@@ -150,7 +150,8 @@ PUBIC_CHROMA = (-2.0, 4.0)  # Cb, Cr of the hint: near-neutral, a touch warm
 CENSOR_REPO = "deepghs/anime_censor_detection"
 CENSOR_REVISION = "0cf62fd6b28213b40ae0c0055f92e7ae6a96bdc2"
 CENSOR_MODEL = "censor_detect_v1.0_s"
-CENSOR_LABEL = "pussy"  # booru_yolo has no label of that name, so the boxes share one list
+CENSOR_LABEL = "pussy"  # pubic hair searches beside `pussy` boxes only (`censor_hair_mask`)
+CENSOR_LABELS = frozenset({"pussy", "penis"})  # booru_yolo has neither name, so they share one list
 CENSOR_SCORE = 0.2  # the model's F1 threshold is 0.238; d1d85f p24's hair box scored 0.236
 CENSOR_GROW = 1.5  # search area: the box grown by this share of its long side on every side...
 CENSOR_MIN_GROW = 0.05  # ...and by at least this share of the page width
@@ -796,7 +797,7 @@ class SkinHinter:
             with self._lock:
                 if self._censor is None:
                     self._censor = BodyPartDetector(CENSOR_REPO, CENSOR_MODEL, CENSOR_REVISION)
-            return [b for b in self._censor.detect_views(page, CENSOR_SCORE) if b[4] == CENSOR_LABEL]
+            return [b for b in self._censor.detect_views(page, CENSOR_SCORE) if b[4] in CENSOR_LABELS]
         except Exception as exc:
             log.warning("Censor detection skipped: %s", exc)
             return []
