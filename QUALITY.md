@@ -528,6 +528,38 @@ Read the part you need before a quality change or experiment, and add new findin
       face/crotch on p93, p139.
     - **Reddish pubic hair (`7382f7` p81, `927112` p13, `f97957` p32, `cf80c5` p23):** still shows
       up where `nopan`/`pussy` misses or sits on toned skin.
+- **Live recheck of `33a855` after PR #110 (2026-12-24, Space job `20261224-140847-7e2266`, 42
+  grayscale pages, 123.2 s GPU function, 131.0 s Hub quota / 3.12 s/page):** side-by-side visual
+  check against the Dec 17 run (`33a855`) across 12 pages (`p1, 5, 9, 13, 17, 21, 26, 30, 31, 33,
+  38, 41`). Every cyan, green and gray genital/mosaic patch fixed cleanly (`p13` cyan → peach,
+  `p17` cyan → peach, `p21` both green mosaics → peach, `p26` green → peach, `p30`/`p31`/`p38`
+  gray penises → peach, `p33` blue-cyan → peach and upper thigh warmed, `p41` blue-cyan → peach);
+  zero regressions. Still visible on `7e2266`: uncolored white butt on `p21`, teal-cyan tights/leg
+  on `p33` and thigh on `p41`, and pinkish page margins on `p9–p41`.
+- **Visual audit of evenly-sampled pages across 11 recent archives (2026-12-24; 8 of Dec 20 plus
+  `d21e06`, `a75e82`, `16d182`; 12 evenly spaced pages per archive):** automated outlier scans
+  understated systemic defects that are obvious to a human reader on regular pages:
+  - **Uncolored white/gray bare skin (10/11 archives):** huge butts, breasts, backs, legs and male
+    bodies stay paper-white or gray — even post-`bare_flood` (`a75e82` p9, p26, p43, p68, p76, p85:
+    6/10 sampled grayscale pages; `d7cc1c` p34, p84, p117; `588ae0` p18, p51, p168; `cf80c5` p15,
+    p30, p73, p117, p131; `7382f7` p69; `f97957` p26, p34, p37; `927112` p11; `82684a` p39, p114,
+    p133; `d21e06` p19, p41; `16d182` p10, p39; `7e2266` p21). `gate_mask` drops all AnimeSeg skin
+    outside `boob`/`sideb`/`nopan`/`ass` boxes, and `bare_flood` skips boxes with ≥ 10 % AnimeSeg
+    skin and cuts off white-drawn skin above gray 250 (`FALLBACK_TONES`).
+  - **Tinted white page margins and gutters (10/11 archives, 54–97 % of pages):** `82684a` 96.6 %
+    (median border chroma 16.0 — salmon-pink `RGB(255,210,207)` on nearly every page), `23a198`
+    83.3 % (13.8), `d21e06` 81.6 % (14.7), `927112` 81.0 % (12.5), `f97957` 77.5 % (7.2), `16d182`
+    74.5 % (8.5), `588ae0` 70.1 % (6.4), `cf80c5` 66.7 % (8.1), `d7cc1c` 56.8 % (5.8), `a75e82`
+    54.3 % (5.2). `restore_original_detail` keeps Cobra's chroma and shading on pure-white paper
+    margins and `_enhance` boosts it.
+  - **Blue/cyan/purple skin and hair even with colored covers:** `f97957` (24/40 pages > 1 % blue;
+    p9, p23, p24, p26, p29, p30, p32, p34, p37, p38), `7382f7` (p59 cyan breast, p79 cobalt
+    crotch), `82684a` (p95 lavender-blue hair, p114 cyan hair, p170 blue crotch), `d21e06` (p32,
+    p41), `7e2266` (p33, p41). Any blue garment/prop on the cover puts blue into `guard_cool_colors`.
+  - **No-cover archive chaos (`cf80c5` 160p, `c266e1` 66p, `8a4ac1`):** with 0 colored pages,
+    `palette_guard`, `hair_fix` and `clothes_fix` are off and the generic library runs every page;
+    `cf80c5` flips the heroine's hair black → blue → brown → red-brown → dark brown → black, gives
+    a man green hair (p160), and turns skin white or electric blue across 104/159 pages.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
