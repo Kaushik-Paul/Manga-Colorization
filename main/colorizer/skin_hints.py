@@ -165,6 +165,9 @@ CENSOR_INSIDE = 0.8  # a patch mostly inside the boxes is the genitals or their 
 # skin measured 227-254; a body drawn in a gray tone 187-205, where the neutral hint spread over the
 # skin (33a855 p26 peach -> blue-gray, p31 paler) or took a man's hand (7e77e4 p46).
 CENSOR_SKIN = 220
+CENSOR_ELLIPSE = 0.45  # genital skin hint: inscribed ellipse radii as a share of the censor box
+# AnimeSeg labels penises class 11 (misc foreground), so genital hints skip only hair, face parts and clothes.
+CENSOR_SKIN_SKIP = (3, 4, 5, 6, 7, 9, 10)
 
 # Bodies AnimeSeg misses (`bare_flood`). db9102's bare boxes held 0-2 % AnimeSeg skin; boxes it
 # handles hold far more.
@@ -597,6 +600,31 @@ def censor_hair_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> 
     return out
 
 
+def censor_skin_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> np.ndarray:
+    """Genitals and mosaics inside `anime_censor_detection` (`pussy`/`penis`) boxes: an inscribed
+    ellipse per box (corners often land on clothes or pubic hair), excluding AnimeSeg hair, face
+    parts and clothes (`CENSOR_SKIN_SKIP`, keeping class 11 where AnimeSeg puts penises) and solid
+    dark ink/bars (`blur < FALLBACK_TONES[0]`)."""
+    import cv2  # on the Space only (requirements.txt)
+
+    h, w = gray.shape
+    found = [b for b in boxes if b[4] in CENSOR_LABELS and b[5] >= CENSOR_SCORE]
+    if not found:
+        return np.zeros((h, w), bool)
+    blur = cv2.GaussianBlur(np.ascontiguousarray(gray, np.uint8), (0, 0), 1.5 * w / 1200)
+    out = np.zeros((h, w), bool)
+    for x1, y1, x2, y2, _, _ in found:
+        x1, y1, x2, y2 = max(0, int(x1)), max(0, int(y1)), min(w, int(x2)), min(h, int(y2))
+        bw, bh = x2 - x1, y2 - y1
+        if bw < 8 or bh < 8:
+            continue
+        yy, xx = np.ogrid[y1:y2, x1:x2]
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        ell = ((xx - cx) / (CENSOR_ELLIPSE * bw)) ** 2 + ((yy - cy) / (CENSOR_ELLIPSE * bh)) ** 2 <= 1.0
+        out[y1:y2, x1:x2] |= ell
+    return out & ~np.isin(labels, CENSOR_SKIN_SKIP) & (blur >= FALLBACK_TONES[0])
+
+
 def missed_bare_boxes(boxes: list[Box], labels: np.ndarray) -> list[Box]:
     """Bare boxes (score >= MIN_SCORE) holding less than `FALLBACK_SKIN` AnimeSeg skin."""
     out = []
@@ -869,12 +897,15 @@ class SkinHinter:
             pubic = pubic_hair_mask(gray, boxes)
             if mask.any() or pubic.any():  # a page's first hint shifts all its colors (7e77e4 p48)
                 pubic |= censor_hair_mask(gray, boxes, labels)
+            genital = censor_skin_mask(gray, boxes, labels) & ~pubic & ~flat
+            mask = mask | genital
             log.info(
                 "Skin hint: %.1f%% of the page, %.1f%% dark skin, %.1f%% tagged dark bodies, "
-                "%.2f%% pubic hair, %.1f%% grown from missed bare boxes (%.1fs)",
+                "%.2f%% pubic hair, %.1f%% grown from missed bare boxes, %.2f%% genital (%.1fs)",
                 *(100 * v for v in stats),
                 100 * float(pubic.mean()),
                 100 * float(grown.mean()) if grown is not None else 0.0,
+                100 * float(genital.mean()),
                 time.perf_counter() - t,
             )
             if not (mask.any() or pubic.any()):

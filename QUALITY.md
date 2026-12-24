@@ -466,6 +466,28 @@ Read the part you need before a quality change or experiment, and add new findin
     leaves 8a4ac1 p72 cyan (median (6, −19) → (9, −15)). A warm-only palette without colored pages
     would desaturate genuine blue clothes and hair. Blue patches remain only on no-cover archives
     where booru_yolo misses bare skin (8a4ac1 p35, p72).
+- **Green or cyan genitals and mosaics (`censor_skin_mask`, 2026-12-24; 15 pages, 7 archives,
+  145.8 s Hub quota):** `anime_censor_detection` already ran on every page (`SkinHinter.censor_boxes`)
+  and threw away `penis` boxes. Keeping both `pussy` and `penis` boxes (PR #109, 0 extra CPU) hit
+  every green/cyan genital and mosaic page (scores 0.23–0.80). AnimeSeg labels penises class 11
+  (66–83 % on 3f419e p41/p42, 33 % on db9102 p10), and anime-seg gives close-up mosaics
+  `character_mask` 0.01–0.03, which is why the palette guard missed them.
+  - Shipped: `skin_hints.censor_skin_mask` hints an inscribed ellipse (radii 0.45 of box width and
+    height) inside each `pussy`/`penis` box (score ≥ 0.2) with the series' skin ramp, excluding
+    AnimeSeg hair/face-parts/clothes (`CENSOR_SKIN_SKIP`, keeping class 11), solid dark ink/bars
+    (`blur < 60`), `pubic` hair (computed first so `censor_hair_mask`'s first-hint guard stays
+    unchanged) and `flat` dark skin. Zero extra CPU or GPU per page.
+  - GPU A/B against the current pipeline (15 pages across 7 archives):
+    - Fixed (10 pages): 3f419e p42 (green penis → peach), 65825e p24 (13,769 green px → 0,
+      (−18, −9) → (−24, +18)), 0b721a p12 (cyan penis mosaic (8, −26) → (−1, −2) warm peach),
+      33a855 p17 (cyan mosaic 58 % → 0 %), p21 (teal mosaic → peach), p33 (cyan mosaic 66 % → 0 %,
+      cyan leg warmed), p41 (cyan mosaic 72 % → 0 %), d1d85f p45 (teal crotch/mosaic → peach),
+      plus bonus fixes on 0be05c p28 (gray-blue man's body → peach) and p21 (gray mosaic penis →
+      peach).
+    - Unchanged / clean (5 pages): db9102 p10 (already warm on current pipeline), 3f419e p41,
+      0be05c p20 (0.22 % > 8 chroma), d1d85f p24 (pubic hair stays dark gray), d1d85f p42 (0.81 %
+      > 8 chroma, pubic hair stays dark gray).
+    - Regressions: none.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
