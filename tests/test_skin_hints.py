@@ -258,15 +258,36 @@ def test_hinter_adds_censor_boxes_and_survives_their_failure():
     assert h.censor_boxes(page) == []
 
 
+def test_censor_skin_mask_hints_ellipse_and_skips_clothes_and_dark_ink():
+    gray = np.full((300, 400), 200, np.uint8)
+    gray[140:160, 290:310] = 20  # solid black bar / dark ink inside box
+    labels = np.zeros((300, 400), np.uint8)
+    labels[100:200, 250:350] = 11  # AnimeSeg class 11 (penises): must stay hinted
+    labels[100:200, 100:130] = 10  # clothes overlapping box edge: skipped
+    boxes = [
+        (100, 100, 200, 200, "pussy", 0.3),
+        (250, 100, 350, 200, "penis", 0.7),
+        (10, 10, 90, 90, "penis", 0.1),  # below CENSOR_SCORE
+        (10, 210, 90, 290, "boob", 0.9),  # not a censor box
+    ]
+    m = sh.censor_skin_mask(gray, boxes, labels)
+    assert m[150, 150] and not m[102, 102]  # ellipse center in, corner out
+    assert not m[150, 115]  # clothes excluded
+    assert m[150, 280] and not m[150, 300]  # class 11 kept, solid black ink excluded
+    assert not m[:95, :95].any() and not m[205:, :95].any()
+
+
 def test_hinter_adds_censor_hair_only_to_pages_with_another_hint():
     gray = np.full((400, 1280), 245, np.uint8)
     _hatch(gray, 100, 100, 70, dense=True)
     page = Image.fromarray(gray).convert("RGB")
     h = _hinter([], skin_share=0.0, censor=[(160, 160, 200, 200, "pussy", 0.3)])
-    assert h.hint(page, sh.POOL_COLOR) is None  # a page's first hint shifts all its colors
+    # Without another hint, censor hair beside the box stays off while the box itself gets a skin hint.
+    alpha0 = np.asarray(h.hint(page, sh.POOL_COLOR).getchannel("A"))
+    assert alpha0[120, 120] == 0 and alpha0[180, 180] == 255
     h._segmenter = _SmallFaceSeg()  # a face elsewhere gets a hint: now the hair gets one too
     alpha = np.asarray(h.hint(page, sh.POOL_COLOR).getchannel("A"))
-    assert alpha[120, 120] == 255 and alpha[340, 650] == 255
+    assert alpha[120, 120] == 255 and alpha[340, 650] == 255 and alpha[180, 180] == 255
 
 
 class _SmallFaceSeg:
