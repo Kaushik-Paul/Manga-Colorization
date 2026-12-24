@@ -247,9 +247,12 @@ def test_hinter_body_needs_a_bare_box_and_never_raises():
 
 def test_hinter_adds_censor_boxes_and_survives_their_failure():
     page = Image.new("RGB", (200, 300), (200, 200, 200))
-    h = _hinter([(0, 0, 200, 300, "boob", 0.9)], censor=[(10, 10, 30, 30, "pussy", 0.4), (5, 5, 9, 9, "penis", 0.9)])
+    h = _hinter(
+        [(0, 0, 200, 300, "boob", 0.9)],
+        censor=[(10, 10, 30, 30, "pussy", 0.4), (5, 5, 9, 9, "penis", 0.9), (1, 1, 4, 4, "nipple_f", 0.9)],
+    )
     boxes, _, _ = h.inputs(page)
-    assert boxes == [(0, 0, 200, 300, "boob", 0.9), (10, 10, 30, 30, "pussy", 0.4)]
+    assert boxes == [(0, 0, 200, 300, "boob", 0.9), (10, 10, 30, 30, "pussy", 0.4), (5, 5, 9, 9, "penis", 0.9)]
     h._censor = None
     h._lock = _Raising()
     assert h.censor_boxes(page) == []
