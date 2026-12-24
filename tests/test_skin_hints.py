@@ -518,7 +518,7 @@ def test_bare_flood_follows_shading_and_stops_at_line_art():
     assert not grown[~disc].any()  # the wall (170, the rim's tone) is behind the outline
 
 
-def test_bare_flood_stops_at_non_skin_labels_and_fallback_needs_the_character():
+def test_bare_flood_stops_at_non_skin_labels_and_fallback_keeps_inside_box():
     gray, disc = _glossy_body()
     labels = np.zeros(gray.shape, np.uint8)
     labels[:, 260:] = 3  # hair
@@ -527,4 +527,23 @@ def test_bare_flood_stops_at_non_skin_labels_and_fallback_needs_the_character():
     character = np.zeros(gray.shape, np.float32)
     character[:, :200] = 1.0
     grown = sh.fallback_mask(gray, [box], labels, character)
-    assert grown[:, :200].any() and not grown[:, 200:].any()
+    # Inside the bare box (x in [150, 250)), kept even where anime-seg returns 0 (grayscale manga).
+    assert grown[150, 180] and grown[150, 220]
+    # Outside the bare box (x >= 250), anime-seg == 0 still blocks growth.
+    assert not grown[:, 250:].any()
+    # Outside the bare box where anime-seg == 1 (x < 150, still inside the disc), growth is kept.
+    assert grown[150, 120]
+
+
+def test_fallback_mask_covers_glossy_white_inside_bare_box_without_margin_leak():
+    # White-drawn breast (gray 253) inside a black outline on a white page margin (gray 255).
+    gray = np.full((300, 400), 255, np.uint8)
+    yy, xx = np.mgrid[:300, :400]
+    r = np.hypot(xx - 200, yy - 150)
+    gray[r < 60] = 253
+    gray[(r >= 60) & (r < 64)] = 0
+    labels = np.zeros(gray.shape, np.uint8)
+    box = (130, 80, 270, 220, "boob", 0.9)
+    grown = sh.fallback_mask(gray, [box], labels, np.zeros(gray.shape, np.float32))
+    assert grown[150, 200]  # bright white skin > 250 inside the bare box is kept
+    assert not grown[10, 10] and not grown[90, 140]  # pure white page margin outside outline is blocked

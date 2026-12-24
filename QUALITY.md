@@ -564,6 +564,23 @@ Read the part you need before a quality change or experiment, and add new findin
     p9, p23, p24, p26, p29, p30, p32, p34, p37, p38), `7382f7` (p59 cyan breast, p79 cobalt
     crotch), `82684a` (p95 lavender-blue hair, p114 cyan hair, p170 blue crotch), `d21e06` (p32,
     p41), `7e2266` (p33, p41). Any blue garment/prop on the cover puts blue into `guard_cool_colors`.
+  - **Root cause found for `bare_flood` misses (`fallback_mask` inside bare boxes, 2026-12-24;
+    10-page GPU A/B on `a75e82` p43/p68 and `f97957` p24/p37/p38, 32.8 s Hub quota, 0 extra GPU):**
+    `/skin_hint_inputs` showed `booru_yolo` already boxed the bare breasts/butts (`0.50–0.94`),
+    and `bare_flood` grew them cleanly (2.2–13.1 % of page), but `anime-seg` (trained on color
+    illustrations) returned `0.00` on those grayscale panels and wiped out 100 % of `bare_flood`;
+    `blur <= 250` also cut holes in glossy white breasts (`a75e82` p68, `inner_med=251`).
+    - **Shipped:** keep `bare_flood` inside each missed bare box (up to gray 255, with
+      `paper_margin_mask` blocking white page margins), while keeping the existing
+      `character >= 0.5 & blur <= 250` fence outside the box.
+    - **GPU A/B results (live Space, also verified PR #114 clean white margins on `f97957`):**
+      `f97957` p24 sky-blue breasts → warm peach; `f97957` p37 huge gray-blue breasts & butt →
+      warm peach; `f97957` p38 top-right butt warmed (bottom panel huge breasts still sky-blue:
+      `booru_yolo` had no `boob` box there and AnimeSeg 0 %); `a75e82` p43/p68 smoother tan/warm
+      (PR #110's `censor_skin_mask` already fixed p43's bottom-right butt). Zero regressions.
+    - **Remaining cause seen on `/skin_hint_inputs`:** `gate_mask` still drops 71–84 % of clean
+      AnimeSeg `SEG_SKIN` outside bare boxes (`d21e06` p41: 21.7 % segmented, 3.5 % kept, leaving
+      the man's legs blue-white; `a75e82` p43: 21.8 % segmented, 6.4 % kept).
   - **No-cover archive chaos (`cf80c5` 160p, `c266e1` 66p, `8a4ac1`):** with 0 colored pages,
     `palette_guard`, `hair_fix` and `clothes_fix` are off and the generic library runs every page;
     `cf80c5` flips the heroine's hair black → blue → brown → red-brown → dark brown → black, gives

@@ -637,16 +637,20 @@ def missed_bare_boxes(boxes: list[Box], labels: np.ndarray) -> list[Box]:
     return out
 
 
-def bare_flood(gray: np.ndarray, labels: np.ndarray, box: Box) -> np.ndarray:
+def bare_flood(
+    gray: np.ndarray, labels: np.ndarray, box: Box, max_tone: int = FALLBACK_TONES[1], paper: np.ndarray | None = None
+) -> np.ndarray:
     """Skin grown from a bare box AnimeSeg missed. Seeds are inner-box pixels (the middle 60 %)
     near its median gray; the flood (cv2 floating range) follows neighbors within `FALLBACK_STEP`,
     so smooth shading and glossy highlights join while line art (darker than the skin by 50,
-    dilated) and AnimeSeg's non-skin labels stop it, inside the box grown by its long side. A fixed
-    tone range missed most of a glossy body (db9102 p44: 19-27 % of the box within +-20)."""
+    dilated), AnimeSeg's non-skin labels and white page margins stop it, inside the box grown by
+    its long side. A fixed tone range missed most of a glossy body (db9102 p44: 19-27 % of the box
+    within +-20)."""
     import cv2  # on the Space only (requirements.txt)
 
     h, w = gray.shape
-    x1, y1, x2, y2 = (int(v) for v in box[:4])
+    x1, y1, x2, y2 = (max(0, int(v)) for v in box[:4])
+    x2, y2 = min(w, x2), min(h, y2)
     s = max(x2 - x1, y2 - y1)
     blur = cv2.GaussianBlur(np.ascontiguousarray(gray, np.uint8), (0, 0), 1.5 * w / 1200)
     iy, ix = (y2 - y1) // 5, (x2 - x1) // 5
@@ -657,6 +661,8 @@ def bare_flood(gray: np.ndarray, labels: np.ndarray, box: Box) -> np.ndarray:
     lines = (gray < min(110, tone - 50)).astype(np.uint8)
     barrier = cv2.dilate(lines, np.ones((3, 3), np.uint8), iterations=max(1, round(w / 800)))
     barrier |= np.isin(labels, SEG_NOT_SKIN).astype(np.uint8)
+    if paper is not None:
+        barrier |= (paper > 0.1).astype(np.uint8)
     fill = np.ones((h + 2, w + 2), np.uint8)  # nonzero: not filled (floodFill's mask convention)
     fill[1 + max(0, y1 - s) : 1 + min(h, y2 + s), 1 + max(0, x1 - s) : 1 + min(w, x2 + s)] = 0
     fill[1:-1, 1:-1] |= barrier
@@ -666,16 +672,37 @@ def bare_flood(gray: np.ndarray, labels: np.ndarray, box: Box) -> np.ndarray:
     for y, x in zip(ys[::stride] + inner[0].start, xs[::stride] + inner[1].start, strict=True):
         if not fill[y + 1, x + 1]:
             cv2.floodFill(blur, fill, (int(x), int(y)), 0, FALLBACK_STEP, FALLBACK_STEP, flags)
-    lo, hi = FALLBACK_TONES
-    return (fill[1:-1, 1:-1] == 255) & (blur >= lo) & (blur <= hi)
+    return (fill[1:-1, 1:-1] == 255) & (blur >= FALLBACK_TONES[0]) & (blur <= max_tone)
 
 
 def fallback_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray, character: np.ndarray) -> np.ndarray:
-    """`bare_flood` from each of `boxes` (`missed_bare_boxes`), kept on the character mask."""
-    out = np.zeros(gray.shape, bool)
+    """`bare_flood` from each of `boxes` (`missed_bare_boxes`). Outside a bare box, grown skin
+    still needs the anime-seg character mask and `blur <= FALLBACK_TONES[1]` (stops leaks onto
+    gray gutters or white paper). Inside the bare box itself, keep the flood even when anime-seg
+    misses grayscale manga art (`f97957` p24/37/38, `a75e82` p43) and allow glossy white skin up
+    to 255 (`a75e82` p68), with page margins blocked by `paper_margin_mask`."""
+    from main.colorizer.postprocess import paper_margin_mask
+
+    h, w = gray.shape
+    out = np.zeros((h, w), bool)
+    if not boxes:
+        return out
+    paper = paper_margin_mask(gray)
+    blur = None
     for b in boxes:
-        out |= bare_flood(gray, labels, b)
-    return out & (character >= FALLBACK_CHARACTER)
+        grown = bare_flood(gray, labels, b, max_tone=255, paper=paper)
+        if not grown.any():
+            continue
+        if blur is None:
+            import cv2
+
+            blur = cv2.GaussianBlur(np.ascontiguousarray(gray, np.uint8), (0, 0), 1.5 * w / 1200)
+        x1, y1, x2, y2 = (max(0, int(v)) for v in b[:4])
+        in_box = np.zeros((h, w), bool)
+        in_box[y1 : min(h, y2), x1 : min(w, x2)] = True
+        outside_ok = (character >= FALLBACK_CHARACTER) & (blur <= FALLBACK_TONES[1])
+        out |= grown & (in_box | outside_ok)
+    return out
 
 
 def hint_image(
