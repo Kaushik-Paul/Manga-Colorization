@@ -50,3 +50,36 @@ def is_monochrome_tint(img: Image.Image) -> bool:
     dh = np.abs(h[colored] - dom_h)
     dh = np.minimum(dh, 1.0 - dh)
     return float((dh <= 20.0 / 360.0).mean()) >= 0.85
+
+
+BOOTSTRAP_REFERENCES = 4  # clean chunk-0 pages reused as series refs on 0-cover archives
+
+
+def bootstrap_score(img: Image.Image) -> float:
+    """Score a colored page as a synthetic series reference for 0-cover archives.
+
+    Prefers pages with clear color and warm skin while penalizing blue/cyan streaks.
+    Returns <= 0 for washed-out, near-blank or blue-streaked pages (e.g. cf80c5 p15, p2, p3)."""
+    thumb = img.convert("RGB")
+    thumb.thumbnail((384, 384))
+    cf = color_fraction(thumb)
+    if cf < 0.05:
+        return -1.0
+    ycc = np.asarray(thumb.convert("YCbCr"), dtype=np.float32)
+    y, cb, cr = ycc[..., 0], ycc[..., 1] - 128.0, ycc[..., 2] - 128.0
+    ch = np.hypot(cb, cr)
+    warm = float(((cr > 6.0) & (cb < 2.0) & (y > 90.0) & (y < 245.0)).mean())
+    if warm < 0.08:
+        return -1.0
+    blue = float(((cb > 10.0) & (cr < -4.0) & (ch > 14.0)).mean())
+    if blue > 0.06:
+        return -1.0
+    return warm + 0.5 * min(cf, 0.5) - 4.0 * blue
+
+
+def pick_bootstrap_references(images: list[Image.Image], max_refs: int = BOOTSTRAP_REFERENCES) -> list[Image.Image]:
+    """Return up to `max_refs` cleanest colored pages from chunk 0 (highest `bootstrap_score` > 0.1)."""
+    scored = [(bootstrap_score(img), i, img) for i, img in enumerate(images)]
+    kept = [item for item in scored if item[0] > 0.1]
+    kept.sort(key=lambda item: (-item[0], item[1]))
+    return [img for _, _, img in kept[:max_refs]]
