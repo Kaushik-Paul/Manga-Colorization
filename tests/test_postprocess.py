@@ -1,7 +1,13 @@
 import numpy as np
 from PIL import Image
 
-from main.colorizer.postprocess import guard_cool_colors, reference_palette
+from main.colorizer.postprocess import (
+    PRESETS,
+    guard_cool_colors,
+    paper_margin_mask,
+    reference_palette,
+    restore_original_detail,
+)
 
 
 def _ycc(img):
@@ -56,3 +62,28 @@ def test_background_and_warm_colors_unchanged():
 def test_no_palette_no_change():
     page = Image.new("RGB", (10, 10), (120, 220, 230))
     assert guard_cool_colors(page, None, lambda im: 1 / 0) == (page, 0.0)
+
+
+def test_restore_detail_cleans_tinted_white_margins_and_keeps_panel_interior():
+    # White outer margin + black panel frame + white-drawn interior skin + 2px line gap.
+    src = np.full((120, 120), 255, dtype=np.uint8)
+    src[15:105, 15:105] = 0
+    src[19:101, 19:101] = 250  # bright white-drawn panel interior
+    src[15:19, 59:61] = 255  # 2 px gap in top panel outline
+    # Cobra tints the whole page salmon-pink (both margin and interior).
+    colored = Image.new("RGB", (120, 120), (255, 210, 200))
+    out = np.asarray(restore_original_detail(Image.fromarray(src), colored, PRESETS["subtle"]))
+    # Outer margin stays crisp pure white.
+    assert tuple(out[5, 5]) == (255, 255, 255)
+    assert tuple(out[114, 114]) == (255, 255, 255)
+    # Interior stays warm peach/pink (2px gap did not leak).
+    interior = out[60, 60]
+    assert int(interior[0]) - int(interior[2]) > 25
+
+
+def test_paper_margin_mask_skips_corner_full_bleed_blob():
+    # Full-bleed dark/shaded page with a white limb touching only one corner (~20 % of right & bottom).
+    src = np.full((100, 100), 160, dtype=np.uint8)
+    src[80:, 80:] = 255
+    mask = paper_margin_mask(src)
+    assert mask.max() == 0.0

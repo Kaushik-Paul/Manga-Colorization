@@ -51,6 +51,50 @@ DEFAULT_PRESET = "subtle"
 _NEUTRAL_CHROMA = 4.0  # below this (YCbCr units) a pixel counts as gray/white/black
 _COLORED_CHROMA = 12.0  # above this the full effect applies
 _FULL_CHROMA = 90.0  # roughly a strongly saturated color
+_PAPER_WHITE = 245  # source grayscale >= this counts as pure white paper (margins, gutters)
+_PAPER_EDGE_SINGLE = 0.50  # a border component spanning >= 50 % of one edge is a page margin
+_PAPER_EDGE_HIT = 0.05  # share of an edge needed to count as touching that edge
+_PAPER_EDGE_OPPOSITE = 0.15  # share on two opposite edges (e.g. top + bottom margins)
+
+
+def paper_margin_mask(src_l: np.ndarray, white_thr: int = _PAPER_WHITE) -> np.ndarray:
+    """Soft [0, 1] mask of pure-white page margins and panel gutters connected to the page border.
+
+    Cobra often tints white page margins salmon-pink, peach or cyan from the cover, and
+    `_enhance` amplifies it. Non-white pixels are dilated by 1 px before connected-component
+    labeling so 1-2 px gaps in panel outlines cannot leak into white-drawn skin. A border
+    component is kept only if it spans >= 50 % of one edge, touches >= 3 edges, or spans
+    >= 15 % of two opposite edges, so a full-bleed white limb at one corner is left alone."""
+    import cv2
+
+    h, w = src_l.shape
+    non_white = (src_l < white_thr).astype(np.uint8)
+    kernel = np.ones((3, 3), np.uint8)
+    white = (cv2.dilate(non_white, kernel, iterations=1) == 0).astype(np.uint8)
+    n, comp = cv2.connectedComponents(white, connectivity=4)
+    if n <= 1:
+        return np.zeros((h, w), dtype=np.float32)
+    top, bot, left, right = comp[0, :], comp[-1, :], comp[:, 0], comp[:, -1]
+    border_ids = np.unique(np.concatenate([top, bot, left, right]))
+    keep = []
+    for cid in border_ids:
+        if cid == 0:
+            continue
+        top_f = float((top == cid).mean())
+        bot_f = float((bot == cid).mean())
+        left_f = float((left == cid).mean())
+        right_f = float((right == cid).mean())
+        edges_hit = sum(f >= _PAPER_EDGE_HIT for f in (top_f, bot_f, left_f, right_f))
+        opposite = (top_f >= _PAPER_EDGE_OPPOSITE and bot_f >= _PAPER_EDGE_OPPOSITE) or (
+            left_f >= _PAPER_EDGE_OPPOSITE and right_f >= _PAPER_EDGE_OPPOSITE
+        )
+        if max(top_f, bot_f, left_f, right_f) >= _PAPER_EDGE_SINGLE or edges_hit >= 3 or opposite:
+            keep.append(cid)
+    if not keep:
+        return np.zeros((h, w), dtype=np.float32)
+    mask = np.isin(comp, keep).astype(np.uint8)
+    expanded = cv2.dilate(mask, kernel, iterations=1) & (src_l >= white_thr - 10)
+    return cv2.GaussianBlur(expanded.astype(np.float32), (3, 3), 0)
 
 
 def _smoothstep(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
@@ -87,14 +131,21 @@ def enhance_color(image: Image.Image, opts: ColorEnhance) -> Image.Image:
     return _to_rgb(_enhance(_ycbcr(image), opts))
 
 
-def restore_original_detail(source: Image.Image, colored: Image.Image, opts: ColorEnhance | None = None) -> Image.Image:
+def restore_original_detail(
+    source: Image.Image,
+    colored: Image.Image,
+    opts: ColorEnhance | None = None,
+    clean_margins: bool = True,
+) -> Image.Image:
     """Source luminance (line art, text, screentone) at full input resolution, chroma
-    (and optionally some low-frequency shading) from the model output."""
+    (and optionally some low-frequency shading) from the model output. Pure-white page margins
+    and panel gutters connected to the border stay neutral white when `clean_margins` is True."""
     opts = opts or ColorEnhance()
     src_l = source.convert("L")
     col = colored.convert("RGB").resize(src_l.size, Image.LANCZOS)
     ycc = _ycbcr(col)
-    y = np.asarray(src_l, dtype=np.float32)
+    src_arr = np.asarray(src_l, dtype=np.float32)
+    y = src_arr
     if opts.shading:
         # Low-frequency difference only: keeps source line/text detail, borrows model shading.
         blur = ImageFilter.GaussianBlur(radius=3)
@@ -104,6 +155,13 @@ def restore_original_detail(source: Image.Image, colored: Image.Image, opts: Col
         colored_mask = _smoothstep(chroma, _NEUTRAL_CHROMA, _COLORED_CHROMA)
         y = y + opts.shading * colored_mask * (model_low - src_low)
     ycc[..., 0] = y
+    if clean_margins:
+        paper = paper_margin_mask(np.asarray(src_l))
+        if paper.any():
+            keep = 1.0 - paper
+            ycc[..., 0] = ycc[..., 0] * keep + src_arr * paper
+            ycc[..., 1] = 128.0 + (ycc[..., 1] - 128.0) * keep
+            ycc[..., 2] = 128.0 + (ycc[..., 2] - 128.0) * keep
     return _to_rgb(_enhance(ycc, opts))
 
 

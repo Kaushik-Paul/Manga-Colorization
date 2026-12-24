@@ -552,6 +552,14 @@ Read the part you need before a quality change or experiment, and add new findin
     74.5 % (8.5), `588ae0` 70.1 % (6.4), `cf80c5` 66.7 % (8.1), `d7cc1c` 56.8 % (5.8), `a75e82`
     54.3 % (5.2). `restore_original_detail` keeps Cobra's chroma and shading on pure-white paper
     margins and `_enhance` boosts it.
+    - **Fixed (`postprocess.paper_margin_mask`, 2026-12-24, CPU only, ~4 ms/page, 0 GPU):**
+      border-connected pure-white paper (`src_l >= 245`, 3×3 barrier closing 1–2 px gaps in panel
+      outlines) is kept only when the component spans ≥ 50 % of an edge, touches ≥ 3 edges, or
+      spans ≥ 15 % of two opposite edges. Tested visually across 52+ pages and stress-tested across
+      all 403 grayscale pages of 6 archives (`82684a`, `d21e06`, `23a198`, `927112`, `f97957`,
+      `33a855`): removes salmon-pink/peach/cyan borders and gutters cleanly (including afterword
+      pages `82684a` p197 and `d21e06` p47–p48) while leaving full-bleed white legs touching one
+      corner (`927112` p7, p9) completely untouched.
   - **Blue/cyan/purple skin and hair even with colored covers:** `f97957` (24/40 pages > 1 % blue;
     p9, p23, p24, p26, p29, p30, p32, p34, p37, p38), `7382f7` (p59 cyan breast, p79 cobalt
     crotch), `82684a` (p95 lavender-blue hair, p114 cyan hair, p170 blue crotch), `d21e06` (p32,
