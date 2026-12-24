@@ -341,12 +341,13 @@ rejected idea isn't retried, and record new findings there. In short:
 `FUTURE_FIXES.md` is the to-do list for later sessions: the next step, the GPU budget, untested
 ideas and the quality watchlist.
 
-- Add anything worth doing later there: follow-ups, untested ideas and defects left on the watchlist.
-- Give every watchlist issue a severity (High, Medium or Low, defined in that file) and keep the
-  table sorted by it. Re-rate an issue when new uploads show it more or less often.
-- Remove an item once it is done or rejected, in the same PR that finishes it. Record the result
-  (numbers, pages, why) in `QUALITY.md` or here, not in `FUTURE_FIXES.md`.
-- Keep its "Next step" line current.
+- Priority order when fixing issues: fix **High** issues first; once none remain, recheck recent
+  conversions visually for any unlogged High issues and fix those; move to **Medium** issues only
+  when no High issues remain.
+- Update `FUTURE_FIXES.md` **once at the end of each fix run** (not after each individual issue
+  PR): add any new issues found during the run or recheck, remove issues that were fixed or
+  rejected, re-rate severities, and keep "Next step" current.
+- Record experiment results (numbers, pages, why) in `QUALITY.md` or here, not in `FUTURE_FIXES.md`.
 
 ## Open items
 

@@ -585,6 +585,39 @@ Read the part you need before a quality change or experiment, and add new findin
     `palette_guard`, `hair_fix` and `clothes_fix` are off and the generic library runs every page;
     `cf80c5` flips the heroine's hair black → blue → brown → red-brown → dark brown → black, gives
     a man green hair (p160), and turns skin white or electric blue across 104/159 pages.
+- **High fixes round 2 (2026-12-24, PRs #116–#118; 0 extra GPU per page):**
+  - **Connected AnimeSeg skin gate (PR #116, `skin_hints.gate_mask`; 8-page GPU A/B, 44.3 s Hub
+    quota):** keeps connected components of `(SEG_SKIN & ~covered)` touching any `BARE` box or
+    high-confidence censor box (`score >= 0.5`, padded 0.4× across thin outlines). On 16 CPU-probed
+    pages, all 4 clothed control pages (`23a198` p12, `33a855` p13, `d21e06` p10/p14) had 0.0 %
+    change. GPU A/B: `d21e06` p41 man's blue-white body & legs → warm peach; `a75e82` p43 pure-gray
+    legs & mismatched orange belly → uniform warm tan; `588ae0` p51 gray hip strip → smooth peach;
+    `588ae0` p18 warmer bare arm; 0 regressions.
+  - **Palette guard tiny-cluster pruning + blue/indigo hues (PR #117, `postprocess.py`; CPU only):**
+    `reference_palette` drops k-means clusters below 2 % share (tiny title letters and logos:
+    `82684a` 1.52 % cyan, `7382f7` 0.89 %/0.97 % blue title, `23a198` green title glow) and
+    `_cool_outliers` now also catches blue/cobalt/indigo (`Cb > 6` with `Cr < 6`) in addition to
+    green/cyan (`Cr < -2`). Offline check across 7 archives: fixed `82684a` p114 mint-green/cyan
+    hair & p170 cyan crotch, muted `82684a` p95 & `7382f7` p59/p79 blue/cyan, fixed `23a198` p29
+    neon-green sleeve; kept `23a198` dark-blue hair, `d21e06` blue kimono, and warm/pink untouched.
+  - **0-cover Chunk-0 bootstrap refs, palette guard & hair fix (PR #118, `references.py`, `hair.py`,
+    `jobs.py`; 10-page GPU A/B on `cf80c5`, 54.0 s Hub quota):** scores Chunk-0 pages (preferring
+    warm skin + clear color, rejecting near-white and blue-streaked pages like `cf80c5` p15/p2/p3;
+    picks `p11, p16, p12, p1`) and reuses up to 4 cleanest pages as series references +
+    `palette_guard` for Chunks 1..N (deterministic on resume, turns off random `scenes` library),
+    plus runs `HairFixer` at job end with `clothes=False, black_override=False`. GPU A/B on
+    `cf80c5` (`p30, p59, p73, p117, p160`): PR #110/115/116 already eliminated p30 & p73's blue
+    bodies, and Chunk-0 bootstrapping cut p160 blue 1.46 % → 0.05 % (cyan guy & splash → warm skin,
+    muted green hair); 0 regressions.
+  - **Live end-to-end verification on `f97957` (`20261224-153120-103090`, 40 grayscale pages,
+    110.7 s GPU function, 118.5 s Hub quota / 2.96 s/page):** side-by-side check against Dec 20
+    `f97957` across 10 key pages (`p9, 19, 23, 24, 29, 32, 34, 37, 38, 41`): sky-blue/gray-blue
+    breasts & butt fixed on `p9` (blue 0.41 % → 0.05 %), `p24` (2.38 % → 0.05 %), `p32`
+    (3.52 % → 1.35 %), `p37` (gray-blue breasts/butt → warm peach); tinted margins dropped 31/40 →
+    14/40 (`p19, p23, p37, p41` border chroma → 0.0; remaining 14 are mostly full-bleed pages or
+    short segmented edge strips like `p9`'s left edge); 0 regressions. Still blue on `f97957`:
+    `p29`, `p34`, `p38` bottom panel (both `booru_yolo` and AnimeSeg miss those close-up panels,
+    and the cover genuinely has blue jeans + blue rattle), plus `p23` top-left magenta pussy.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
