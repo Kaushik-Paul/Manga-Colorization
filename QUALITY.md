@@ -488,6 +488,25 @@ Read the part you need before a quality change or experiment, and add new findin
       0be05c p20 (0.22 % > 8 chroma), d1d85f p24 (pubic hair stays dark gray), d1d85f p42 (0.81 %
       > 8 chroma, pubic hair stays dark gray).
     - Regressions: none.
+- **Monochrome-tinted inner covers as references (`references.is_monochrome_tint`, 2026-12-24;
+  3-page GPU A/B on d7cc1c, 13.3 s GPU function):** found while surveying the 2026-12-20 uploads.
+  d7cc1c had 7 pages passing `color_fraction >= 0.02`, 4 of which were single-ink tankobon inner
+  covers on white paper (p2 and p182 indigo, p180 and p181 orange-red). Passing them to Cobra, the
+  palette guard, skin ramp and hair fix turned dark hair bright indigo-blue and huge bare breasts
+  pure white/lavender across dozens of pages (p21, p41, p57, p62, p82, p84, p93, p111, p143, p146,
+  p163, p171).
+  - Shipped: `references.is_monochrome_tint` flags pages with ≥ 30 % white paper (`v > 0.90`,
+    `s < 0.15`), < 0.1 % neutral black (`v < 0.25`, `s < 0.25`), tinted dark ink (median saturation
+    ≥ 0.30 on the darkest 5 %) and ≥ 85 % of colored pixels within ±20° of one hue. Flags all 4
+    duotone pages on d7cc1c and 0 of 30+ real color references across tested archives (including
+    d7cc1c p178, which has only peach skin + black line art). Monochrome pages stay untouched in
+    the output archive but are excluded from Cobra, palette guard, skin color and hair/clothes
+    references.
+  - GPU A/B on d7cc1c p62, p82, p93 (3 full-color refs vs stored 7-ref output; also verified live
+    `censor_skin_mask` from PR #110): p62 blue pixels 10.4 % → 0.0 % (indigo hair → dark
+    auburn-black, warm skin 42 % → 89 %); p93 blue pixels 10.5 % → 0.0 % (white-blue breasts and
+    blue penis → warm peach, warm skin 10 % → 86 %); p82 blue 3.3 % → 0.1 % (indigo hair → dark,
+    warm skin 26 % → 80 %, mild yellow cast on lower breasts from p183's yellow background).
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
