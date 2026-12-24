@@ -355,6 +355,68 @@ def plan(
     return todo, profiles
 
 
+@dataclass
+class _PreparedRef:
+    covers: list[np.ndarray]
+    black: dict[int, np.ndarray]  # index inside `covers` -> chroma
+    garments: list[list]
+
+
+@dataclass
+class _PreparedPage:
+    boxes: list[Box]
+    features: list[np.ndarray]
+    tones: list[float | None]
+    hair_tones: list[float | None]
+    hair_mask: np.ndarray | None
+    packed_labels: bytes | None
+
+
+class HairPrefetch:
+    """Per-job cache of cover and page identity inputs, filled during GPU calls."""
+
+    def __init__(self, fixer: HairFixer, clothes: bool = True) -> None:
+        self._fixer = fixer
+        self.clothes = clothes
+        self._do_clothes = clothes
+        self.refs: dict[int, _PreparedRef] = {}
+        self.pages: dict[int, _PreparedPage] = {}
+        self.failed = False
+
+    def prepare_reference(self, index: int, ref: Image.Image) -> bool:
+        """Extract cover heads, CCIP features and garment anchors; never raises."""
+        if self.failed or index in self.refs:
+            return not self.failed
+        try:
+            self.refs[index] = self._fixer._prepare_ref(ref, self.clothes)
+            return True
+        except Exception as exc:
+            log.warning("Hair prefetch skipped: %s", exc)
+            self.failed = True
+            return False
+
+    def finalize_references(self) -> bool:
+        """Lock in whether clothes labels are needed once all covers are prepared.
+        Returns True if at least one cover head was found."""
+        has_covers = any(r.covers for r in self.refs.values())
+        self._do_clothes = self.clothes and any(
+            g.anchor for r in self.refs.values() for gs in r.garments for g in gs
+        )
+        return has_covers
+
+    def prepare_page(self, index: int, page: Image.Image) -> bool:
+        """Extract page head boxes, AnimeSeg masks and CCIP features; never raises."""
+        if self.failed or index in self.pages:
+            return not self.failed
+        try:
+            self.pages[index] = self._fixer._prepare_page(page, self._do_clothes)
+            return True
+        except Exception as exc:
+            log.warning("Hair prefetch skipped: %s", exc)
+            self.failed = True
+            return False
+
+
 class HairFixer:
     """Runs on the CPU with the skin hinter's AnimeSeg and head detector, plus CCIP."""
 
@@ -369,6 +431,57 @@ class HairFixer:
                 self._ccip = CCIP()
         return self.hinter._dark_models()[0], self.hinter._models()[1], self._ccip
 
+    def start_prefetch(self, clothes: bool = True) -> HairPrefetch:
+        """Create a per-job prefetch cache to fill while GPU calls are in flight."""
+        return HairPrefetch(self, clothes=clothes)
+
+    def _prepare_ref(self, ref: Image.Image, do_clothes: bool) -> _PreparedRef:
+        from main.colorizer import clothes as C
+
+        heads_model, segmenter, ccip = self._models()
+        rgb = ref.convert("RGB")
+        boxes = [b for b in heads_model.detect(rgb, conf=HEAD_SCORE) if b[4] == "head"]
+        if not boxes:
+            return _PreparedRef([], {}, [])
+        ref_labels = segmenter.labels(rgb)
+        ref_hair = ref_labels == SEG_HAIR
+        ycc = np.asarray(rgb.convert("YCbCr"), np.float32)
+        regions = [hair_region(ref_hair, box) for box in boxes]
+        garments = C.cover_garments(ref_labels, ycc, boxes) if do_clothes else [[] for _ in boxes]
+        covers, black = [], {}
+        for i, box in enumerate(boxes):
+            chroma = black_hair(ycc, regions[i], regions[:i] + regions[i + 1 :])
+            if chroma is not None:
+                black[len(covers)] = chroma
+            covers.append(ccip.feature(rgb.crop(tuple(int(v) for v in box[:4]))))
+        return _PreparedRef(covers, black, garments)
+
+    def _prepare_page(self, page: Image.Image, do_clothes: bool) -> _PreparedPage:
+        heads_model, segmenter, ccip = self._models()
+        rgb = page.convert("RGB")
+        boxes = [b for b in heads_model.detect(rgb, conf=HEAD_SCORE) if b[4] == "head"]
+        if not boxes:
+            return _PreparedPage([], [], [], [], None, None)
+        g = np.asarray(page.convert("L"), np.float32)
+        labels = segmenter.labels(rgb)
+        packed_labels = zlib.compress(labels.tobytes(), 1) if do_clothes else None
+        hair = labels == SEG_HAIR
+        skin = np.isin(labels, SEG_SKIN_FACE)
+        gray_rgb = page.convert("L").convert("RGB")
+        features, tones, hair_tones = [], [], []
+        for box in boxes:
+            region = hair_region(hair, box)
+            tone = hair_tone(hair, g, box) if region.sum() >= MIN_HAIR else None
+            x1, y1, x2, y2 = (int(v) for v in box[:4])
+            in_skin = skin[y1:y2, x1:x2]
+            if tone is not None and in_skin.sum() >= 0.1 * in_skin.size:
+                if abs(float(np.median(g[y1:y2, x1:x2][in_skin])) - tone) < SKIN_TONE_GAP:
+                    tone = None  # hair drawn in the skin's tone: AnimeSeg can't tell them apart
+            features.append(ccip.feature(gray_rgb.crop(ccip_crop(box, page.size))))
+            tones.append(tone)
+            hair_tones.append(hair_tone(hair, g, box))
+        return _PreparedPage(boxes, features, tones, hair_tones, np.packbits(hair), packed_labels)
+
     def fix(
         self,
         pages: Iterable[int],
@@ -377,36 +490,31 @@ class HairFixer:
         references: list[Image.Image],
         hair: bool = True,
         clothes: bool = True,
+        prefetch: HairPrefetch | None = None,
     ) -> dict[int, Image.Image]:
         """Corrected pages by index (only pages that changed): hair, and with `clothes` garments
         (`main/colorizer/clothes.py`), from one pass over the heads. Never raises: errors mean no fix."""
         try:
-            return self._fix(list(pages), gray, colored, references, hair, clothes)
+            return self._fix(list(pages), gray, colored, references, hair, clothes, prefetch)
         except Exception as exc:
             log.warning("Hair fix skipped: %s", exc)
             return {}
 
-    def _fix(self, pages, gray, colored, references, do_hair=True, do_clothes=True) -> dict[int, Image.Image]:
-        from main.colorizer import clothes as C
-
+    def _fix(
+        self, pages, gray, colored, references, do_hair=True, do_clothes=True, prefetch: HairPrefetch | None = None
+    ) -> dict[int, Image.Image]:
         t = time.perf_counter()
-        heads_model, segmenter, ccip = self._models()
         covers, black, garments = [], {}, []
-        for ref in references:
-            rgb = ref.convert("RGB")
-            boxes = [b for b in heads_model.detect(rgb, conf=HEAD_SCORE) if b[4] == "head"]
-            if not boxes:
-                continue
-            ref_labels = segmenter.labels(rgb)
-            ref_hair = ref_labels == SEG_HAIR
-            ycc = np.asarray(rgb.convert("YCbCr"), np.float32)
-            regions = [hair_region(ref_hair, box) for box in boxes]
-            garments += C.cover_garments(ref_labels, ycc, boxes) if do_clothes else [[] for _ in boxes]
-            for i, box in enumerate(boxes):
-                chroma = black_hair(ycc, regions[i], regions[:i] + regions[i + 1 :])
-                if chroma is not None:
-                    black[len(covers)] = chroma
-                covers.append(ccip.feature(rgb.crop(tuple(int(v) for v in box[:4]))))
+        ref_ok = prefetch is not None and (not do_clothes or prefetch.clothes)
+        for r_idx, ref in enumerate(references):
+            prep_ref = prefetch.refs.get(r_idx) if ref_ok else None
+            if prep_ref is None:
+                prep_ref = self._prepare_ref(ref, do_clothes)
+            offset = len(covers)
+            covers.extend(prep_ref.covers)
+            garments.extend(prep_ref.garments)
+            for local_i, chroma in prep_ref.black.items():
+                black[offset + local_i] = chroma
         if not covers:
             return {}
         do_clothes = do_clothes and any(g.anchor for gs in garments for g in gs)
@@ -414,31 +522,33 @@ class HairFixer:
         hair_masks: dict[int, np.ndarray] = {}
         packed_labels: dict[int, bytes] = {}
         hair_tones: list[float | None] = []
+        prefetched_pages = 0
         for index in pages:
-            page = gray(index)
-            boxes = [b for b in heads_model.detect(page.convert("RGB"), conf=HEAD_SCORE) if b[4] == "head"]
-            if not boxes:
-                continue
+            prep = prefetch.pages.get(index) if prefetch is not None else None
+            if prep is not None:
+                prefetched_pages += 1
+                if not prep.boxes:
+                    continue
+                page = gray(index)
+            else:
+                page = gray(index)
+                prep = self._prepare_page(page, do_clothes)
+                if not prep.boxes:
+                    continue
             g = np.asarray(page.convert("L"), np.float32)
-            labels = segmenter.labels(page.convert("RGB"))
+            hair = np.unpackbits(prep.hair_mask, count=g.size).reshape(g.shape).astype(bool)
             if do_clothes:
-                packed_labels[index] = zlib.compress(labels.tobytes(), 1)
-            hair = labels == SEG_HAIR
-            skin = np.isin(labels, SEG_SKIN_FACE)
+                if prep.packed_labels is not None:
+                    packed_labels[index] = prep.packed_labels
+                else:
+                    _, segmenter, _ = self._models()
+                    packed_labels[index] = zlib.compress(segmenter.labels(page.convert("RGB")).tobytes(), 1)
             ycc = np.asarray(colored(index).convert("YCbCr"), np.float32)
-            gray_rgb = page.convert("L").convert("RGB")
-            for box in boxes:
+            for box, feature, tone, ht in zip(prep.boxes, prep.features, prep.tones, prep.hair_tones, strict=True):
                 region = hair_region(hair, box)
-                tone = hair_tone(hair, g, box) if region.sum() >= MIN_HAIR else None
-                x1, y1, x2, y2 = (int(v) for v in box[:4])
-                in_skin = skin[y1:y2, x1:x2]
-                if tone is not None and in_skin.sum() >= 0.1 * in_skin.size:
-                    if abs(float(np.median(g[y1:y2, x1:x2][in_skin])) - tone) < SKIN_TONE_GAP:
-                        tone = None  # hair drawn in the skin's tone: AnimeSeg can't tell them apart
-                feature = ccip.feature(gray_rgb.crop(ccip_crop(box, page.size)))
                 heads.append(_Head(index, box, feature, band_chroma(ycc, g, region), tone))
-                hair_tones.append(hair_tone(hair, g, box))
-            hair_masks[index] = np.packbits(hair)
+                hair_tones.append(ht)
+            hair_masks[index] = prep.hair_mask
         if len(heads) < 2:
             return {}
 
@@ -459,13 +569,15 @@ class HairFixer:
         clothes_pages = self._fix_clothes(heads, hair_tones, covers, garments, packed_labels, gray, colored, fixed)
         log.info(
             "Hair fix: %d heads, %d assigned, %d black-haired cover characters, %d fixed on %d pages; "
-            "clothes fixed on %d pages (%.1fs)",
+            "clothes fixed on %d pages (prefetched %d/%d pages, %.1fs)",
             len(heads),
             sum(h.character >= 0 for h in heads),
             len(black),
             sum(len(v) for v in todo.values()),
             hair_pages,
             clothes_pages,
+            prefetched_pages,
+            len(pages),
             time.perf_counter() - t,
         )
         return fixed
