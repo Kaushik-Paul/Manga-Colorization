@@ -847,6 +847,41 @@ def test_monochrome_tinted_pages_stay_untouched_but_are_excluded_from_references
         assert zf.read("2.png") == buf_indigo.getvalue()  # duotone page kept untouched byte-for-byte
 
 
+def test_filter_reference_pages_drops_duotone_and_banners_but_keeps_lone_night_cover():
+    from main.references import filter_reference_pages, is_graphic_banner, natural_skin_fraction
+
+    # Real full-color cover with natural peach skin
+    real_cover = Image.new("RGB", (120, 160), (240, 190, 165))
+    real_cover.paste((25, 25, 30), (0, 0, 120, 40))
+
+    # Purple-to-hot-pink duotone gradient B&W inner flap (has black ink, zero natural skin)
+    duotone = Image.new("RGB", (120, 160), (235, 110, 195))
+    duotone.paste((115, 70, 175), (0, 0, 120, 60))
+    duotone.paste((10, 10, 10), (20, 20, 40, 140))
+
+    # Neon pink + lime-yellow scanlator credits banner on white paper (like 588ae0 p186)
+    banner = Image.new("RGB", (120, 160), (255, 255, 255))
+    banner.paste((255, 70, 195), (15, 20, 105, 55))
+    banner.paste((210, 255, 10), (15, 70, 105, 105))
+
+    # Night-lit blue cover (lone color page, low white paper, low skin): kept when alone
+    night_cover = Image.new("RGB", (120, 160), (65, 85, 130))
+    night_cover.paste((120, 130, 165), (20, 20, 100, 140))
+
+    assert natural_skin_fraction(real_cover) > 0.5
+    assert natural_skin_fraction(duotone) == 0.0
+    assert is_graphic_banner(banner)
+    assert not is_graphic_banner(night_cover)
+    assert not is_graphic_banner(real_cover)
+
+    # Multi-cover archive: drops duotone & banner, keeps real cover only
+    assert filter_reference_pages([(0, real_cover), (1, duotone), (2, banner)]) == [0]
+    # Lone neon credits banner in a 0-cover archive: dropped so chunk-0 bootstrap takes over
+    assert filter_reference_pages([(0, banner)]) == []
+    # Lone night-lit cover: preserved as the archive's only series reference
+    assert filter_reference_pages([(0, night_cover)]) == [0]
+
+
 def test_zero_cover_archive_bootstraps_chunk0_references_and_hair_fix(env):
     from main.references import pick_bootstrap_references
 

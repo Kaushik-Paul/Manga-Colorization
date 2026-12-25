@@ -52,6 +52,53 @@ def is_monochrome_tint(img: Image.Image) -> bool:
     return float((dh <= 20.0 / 360.0).mean()) >= 0.85
 
 
+NATURAL_SKIN_THRESHOLD = 0.05  # real color covers measure 0.15-0.78; duotones/banners/empty backs <= 0.018
+
+
+def natural_skin_fraction(img: Image.Image) -> float:
+    """Share of pixels with natural warm skin/flesh tones (excludes high-saturation neon crimson or
+    yellow banners and colored speech bubbles)."""
+    thumb = img.convert("RGB")
+    thumb.thumbnail((THUMB, THUMB))
+    hsv_s = np.asarray(thumb.convert("HSV"), dtype=np.float32)[..., 1] / 255.0
+    ycc = np.asarray(thumb.convert("YCbCr"), dtype=np.float32)
+    y, cb, cr = ycc[..., 0], ycc[..., 1] - 128.0, ycc[..., 2] - 128.0
+    return float(((cr > 4.0) & (cb < -2.0) & (y > 80.0) & (y < 248.0) & (hsv_s < 0.65)).mean())
+
+
+def is_graphic_banner(img: Image.Image) -> bool:
+    """True for pure-white-paper neon scanlator credits banners (588ae0 p186) or B&W manga pages
+    with only neon-colored speech bubbles (0b721a p60) — no natural skin tones, lots of white
+    paper, and mostly high-saturation flat graphics. Real night-lit covers (Gitei) have low white
+    paper and low high-sat share, so they stay False."""
+    thumb = img.convert("RGB")
+    thumb.thumbnail((THUMB, THUMB))
+    hsv = np.asarray(thumb.convert("HSV"), dtype=np.float32) / 255.0
+    s, v = hsv[..., 1], hsv[..., 2]
+    colored = (s > 0.25) & (v > 0.15)
+    if not colored.any():
+        return False
+    white_paper = float(((v > 0.90) & (s < 0.15)).mean())
+    hi_sat = float((s[colored] > 0.65).mean())
+    return white_paper >= 0.30 and hi_sat >= 0.40 and natural_skin_fraction(thumb) < 0.02
+
+
+def filter_reference_pages(pages: list[tuple[int, Image.Image]]) -> list[int]:
+    """Return indices of colored pages suitable as series references.
+
+    Always drops single-ink monochrome tints (`is_monochrome_tint`) and neon white-paper credits or
+    colored-bubble banners (`is_graphic_banner`). When at least one remaining page has natural warm
+    skin tones (`natural_skin_fraction >= NATURAL_SKIN_THRESHOLD`), drops skinless pages too
+    (purple/pink duotone inner flaps and TOCs like 82684a p3/p5/p208, lavender storyboard previews
+    like 437b02 p69, colored-bubble B&W pages like 0b721a p61, empty back covers like 3f419e p50)
+    while keeping lone night-lit covers (Gitei) when no other color page passes."""
+    kept = [(i, img) for i, img in pages if not is_monochrome_tint(img) and not is_graphic_banner(img)]
+    if not kept:
+        return []
+    with_skin = [i for i, img in kept if natural_skin_fraction(img) >= NATURAL_SKIN_THRESHOLD]
+    return with_skin if with_skin else [i for i, _ in kept]
+
+
 BOOTSTRAP_REFERENCES = 4  # clean chunk-0 pages reused as series refs on 0-cover archives
 
 
