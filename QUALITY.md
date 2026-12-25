@@ -760,6 +760,56 @@ Read the part you need before a quality change or experiment, and add new findin
       backgrounds on `33a855` p21 top-left and `f97957` p32 bottom-left. Not shipped.
     - `nipple_f` on sketchy `f97957` (`p29`, `p34`, `p38` bottom panel): `censor_detect_v1.0_s`
       emits no `nipple_f` boxes on those sketchy shaded breasts.
+- **2026-12-25 fourth Medium fix run & live retest — PRs #134–#136 (0 extra GPU/CPU on normal
+  pages):**
+  - **Job-level dark-skin tone propagation & character-clipped borderline heads (PR #134,
+    `main/colorizer/skin_hints.py`, `main/jobs.py`, `main/probe.py`):**
+    Tracks confirmed dark-skinned head tones (`dark_tones`) across pages of a job. Once a job has
+    confirmed dark tones (`>= DARK_HEAD_SCORE = 0.35`), dark-tagged pages with no detected dark
+    head run `hand_flood` against `dark_tones` (clipped outside each hand box to
+    `character >= 0.5`), and borderline heads (`0.20 <= score < 0.35`) matching `dark_tones`
+    (within `HAND_TONE = 25`) grow `head_flood` clipped outside the head box to `character >= 0.5`
+    (removing 100 % of the `50e2b5` p30 gray-wall leak: `3.12 %` wall dropped, `3.01 %` body
+    kept). Zero effect on archives without a confirmed dark-skinned character.
+    - Live verification on Space `c944b443` (`50e2b5` `p10/p13/p15/p30`, `16.9 s` Hub quota):
+      `/skin_hint_inputs` jumped `p15` dark mask `0.00 % → 1.85 %` and `p30` `0.00 % → 3.00 %`
+      while `p10/p13/p18` stayed identical (`6.82 % / 9.44 % / 2.70 %`); colored `p15` smurf-blue
+      body & all 4 blue hands → rich warm dark brown; `p30` all 3 dark-skinned men → rich warm
+      dark brown with the gray wall and window untouched; 0 regressions. **Resolves Medium #5.**
+  - **Band-0 drift detection in `hair.matches` (PR #135, `main/colorizer/hair.py`):**
+    `matches()` previously skipped band 0 (`gray < 60`), missing solid-black hair whose dark mass
+    turned bright red or blue while thin highlight bands stayed near (`88f4b9` p15/p46/p60,
+    `23a198` p23). Added `band_distance()` checking band 0 separately when it holds `>= 30 %` of
+    the hair (`BAND0_SHARE = 0.3`), returning `max(d0, d_hi)` so neutral black outlines never
+    dilute drift on lighter hair.
+  - **Cross-page CCIP local consensus for unassigned & off-range heads (PR #136,
+    `main/colorizer/hair.py`):**
+    Heads that are unassigned (`character == -1`, e.g. recurring characters not on any cover or
+    turned/upside-down heads) or outside their cover character's `tone_range` (excluding small
+    `< MIN_HEADS` cover characters) check their top `15` cross-page CCIP neighbors (`sim >= 0.78`,
+    matching `tone_range`), requiring `>= 5` neighbors, `>= 50 %` agreement with their KDE
+    consensus profile, clear drift (`band_distance >= 16.0`), and skipping already-neutral
+    solid-black hair (`chroma <= 8.0`).
+    - Offline verification across 354 pages of 6 archives (`23a198`, `422b47`, `0b721a`, `88f4b9`,
+      `3f419e`, `7cefd9`): **26/26 visually verified improvements, 0 regressions** — fixed
+      `23a198` p21 (old man orange → soft silver-blonde)/p23/p30 top-left purple-blue/p41 red guy,
+      `422b47` p13 (teacher orange → warm brown), `88f4b9` p15/p35/p46/p60 (upside-down wine-red →
+      black), `0b721a` p11/p42 (gray → warm brown), `3f419e` second wife's drifted red/blue/gray
+      panels (`p8/13/18/26/34/35/39/40/42/45` → warm brown), and `7cefd9` p30 (maroon boy → black;
+      brown-haired boy on `p22` untouched).
+  - **Live end-to-end Worker verification on Space `c944b443` (89 grayscale pages across 2 full
+    archives, both temporary jobs deleted immediately after):**
+    - `23a198` (42 gray + 1 cover, `120.5 s` GPU): `p21` old man hair, `p23` blue hair, `p30`
+      top-left purple-blue head, `p34` brown hair, `p37`/`p40` bare thighs, and `p41` maroon guy
+      hair all fixed live; 0 regressions.
+    - `3f419e` (47 gray + 2 covers, `138.5 s` GPU): wife's red hair (`p7/p8/p26/p44`) → dark
+      black, second wife's drifted red/blue/gray hair (`p13/p35/p40/p42`) → natural brown, dead-
+      gray naked bodies (`p28/p30/p44`) and neon-green penis (`p42`) → warm peach, pink page
+      margins → crisp white; 0 regressions. Remaining: `p27` middle panel (`own=0.674 < 0.68`).
+  - **Rejected offline check (0 GPU):**
+    - Outside-box `penis` `_ink_patches` for male pubic hair (`0be05c` p18/20/21/28, `f97957`
+      p23/24/32/38): visual inspection showed false hits on shirt flies (`0be05c` p20), panel
+      borders (`0be05c` p21), and SFX text (`f97957` p32). Not shipped.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
