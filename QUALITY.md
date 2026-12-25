@@ -661,6 +661,55 @@ Read the part you need before a quality change or experiment, and add new findin
       screentone (`non-ink median 150–180`), not just black-bar blur.
     - `f97957` p32 missed the pubic-hair hint because `anime_censor_detection` only emitted `penis`
       boxes (0 `pussy`, 0 `nopan`).
+- **2026-12-25 Medium bug fixes & live retest — PRs #124–#125 (0 extra GPU/CPU per page):**
+  - **Non-art / duotone / banner reference filter (PR #124, `main/references.py`, `main/jobs.py`):**
+    Audited 44 color pages across 15 real archives and found 8 garbage color pages polluting series
+    references (and crowding out real covers in `pick_references(..., limit=4)` — e.g. `82684a`
+    picked 3 purple/pink duotone pages + 1 real cover!):
+    - `82684a` `p2, p4, p207` (purple-to-hot-pink duotone inner flaps & TOC, `nat_skin=0.000`)
+    - `588ae0` `p185` (white-paper neon pink + lime-yellow scanlator credits banner, `nat_skin=0.000`)
+    - `437b02` `p68` (lavender/silver storyboard preview page, `nat_skin=0.000`)
+    - `0b721a` `p59, p60` (B&W manga pages with neon red/purple/blue speech bubbles, `nat_skin=0.003–0.018`)
+    - `3f419e` `p49` (empty blue-window back cover, `nat_skin=0.011`)
+    Every real full-color cover (30/30, excluding lone night-lit `Gitei` at `0.009`) measured
+    `natural_skin_fraction >= 0.151` (`0.151–0.776` vs `<= 0.018` for all 8 garbage pages, an 8×
+    gap). `filter_reference_pages` always drops `is_monochrome_tint` and `is_graphic_banner`
+    (white-paper neon banners even when lone), and drops pages below `NATURAL_SKIN_THRESHOLD = 0.05`
+    whenever at least one real cover passes (preserving lone night-lit covers like `Gitei`).
+    Filtered pages still copy byte-for-byte into the output archive.
+  - **Cool-guard pull & 0-cover bootstrap cyan filtering (PR #125, `main/references.py`,
+    `main/colorizer/postprocess.py`, `main/jobs.py`):**
+    - `bootstrap_score` previously only penalized dark blue (`Cb > 10, Cr < -4`), missing soft cyan
+      streaks (`Cr < -6`) on `c266e1` chunk 0. Updated to penalize all cool streaks
+      (`Cr < -6` or `Cb > 8 & Cr < 4` with chroma `> 10`).
+    - On 0-cover archives, unguarded chunk 0 introduced a 2.04 % stray cyan cluster into
+      `reference_palette(bootstrapped)`, disabling `guard_cool_colors` for chunks 1..N; passing
+      `cool_min_share = BOOTSTRAP_COOL_MIN_SHARE (0.05)` for 0-cover bootstrap drops stray cyan
+      while real covers keep `0.02` (preserving real 2.8 % blue jeans on `82684a` / `406030`).
+    - `_cool_outliers` previously stopped `_GUARD_NEAR = 8` units short on the cyan side, where
+      `_enhance(vibrance=0.35)` re-amplified cyan right back up. Pulling full outliers (`dist >= 20`)
+      cleanly to `nearest` while keeping `dist <= 8` untouched (`t = 0`) eliminated the bounce-back.
+  - **Live end-to-end verification on Space `16c09b3f` (82 grayscale pages, 271.0 s Hub quota total,
+    3.30 s/page; plus 50.7 s earlier GPU A/B):**
+    - `82684a` (all 6 original color pages + 16 grayscale pages including `p78, p95, p162, p189`,
+      46.1 s GPU): all 6 original color pages preserved byte-for-byte; `p162` & `p189` bubblegum-magenta
+      bleed & pink margins completely fixed → natural warm peach skin & crisp white margins across all
+      16 pages, 0 regressions. (`p95` close-up hair still lavender-tinted; cover hair has lavender
+      highlights and 16 pages is below `HairFixer`'s 15-head threshold.)
+    - `c266e1` (full 66p 0-cover archive, 201.7 s GPU): verified all 66 pages — `p49` electric cyan
+      hip/calf → soft neutral-warm (`cyan 2.78 % → 0.16 %`), `p51` glowing cyan penis → clean warm
+      ivory (`7.03 % → 0.00 %`), `p56` dead-gray bottom butt & cyan thigh → warm peach butt & neutral
+      thigh, `p64` dead-gray body/legs → warm peach; stray cyan across chunks 1–4 dropped > 60 %
+      (`p17, p27, p39, p41, p42, p44, p51, p61` all → `0.00 %`), 0 regressions. Remaining mild spots:
+      `p16` bottom-left dark hair blue tint (unguarded chunk 0), `p29` top-left pale pink-gray butt,
+      `p56` top-left pale breast, `p60` edge cyan penis.
+  - **Diagnostic checks recorded for remaining Medium items:**
+    - `3f419e` full 50-page `/identity_inputs` confirmed PR #96 (`group_covers`) already fixes `p27`
+      (`own=0.719–0.800`); `p28` (`head 121`, `own=0.675`) sits 0.005 below `BLACK_SIMILARITY=0.68`
+      (lowering risks brown-bob false positives at `0.66`); `p35` middle-panel bob is the second wife.
+    - `7382f7` `p81` & `927112` `p13` probed on `/skin_hint_inputs`: `7382f7` `p81` hair is a thin
+      rim around a mosaic (`gaps=160 < 190`); `927112` `p13` has dense solid-black hair exceeding
+      `PUBIC_MAX_INK` (reads dark reddish-brown, mild).
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
