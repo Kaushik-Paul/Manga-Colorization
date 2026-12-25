@@ -77,6 +77,7 @@ EDGES = (0, 60, 120, 170, 210, 256)  # page gray bands
 CENTERS = np.array([30, 90, 145, 190, 233], np.float32)
 BAND_PIXELS = 200  # hair pixels a band needs in one head to count
 BAND_HEADS = 5  # heads a band needs for the profile
+BAND0_SHARE = 0.3  # check band 0 (< 60 gray) separately when it holds at least this share of the hair
 NEAR = 10.0  # mean chroma distance to the profile that counts as "already right"
 SUPPORT = 0.25  # share of a head's neighbors that must match the profile
 MIN_HAIR = 300  # hair pixels a head needs
@@ -241,13 +242,36 @@ def profile(bands: list[list[tuple[int, float, float]]]) -> np.ndarray:
     return np.array(rows, np.float32)
 
 
-def matches(bands: list[tuple[int, float, float]], prof: np.ndarray) -> bool:
-    """Hair chroma within `NEAR` of the profile (pixel-weighted over the bands above black)."""
+def band_distance(bands: list[tuple[int, float, float]], prof: np.ndarray) -> float | None:
+    """Chroma distance from the profile: max of the pixel-weighted average over bands above black
+    and band 0 alone when band 0 holds at least `BAND0_SHARE` of the hair pixels (catches solid-
+    black hair whose dark mass drifted red/blue while thin highlights stayed near, without letting
+    neutral black ink dilute drift on lighter hair). None if no band can be compared."""
+    total_px = sum(b[0] for b in bands)
+    d0 = None
+    if (
+        total_px > 0
+        and bands[0][0] >= BAND_PIXELS
+        and bands[0][0] >= BAND0_SHARE * total_px
+        and not np.isnan(prof[0, 0])
+    ):
+        d0 = float(np.hypot(bands[0][1] - prof[0, 0], bands[0][2] - prof[0, 1]))
     used = [q for q in range(1, len(CENTERS)) if bands[q][0] >= BAND_PIXELS and not np.isnan(prof[q, 0])]
-    if not used:
-        return False
-    dist = [np.hypot(bands[q][1] - prof[q, 0], bands[q][2] - prof[q, 1]) for q in used]
-    return float(np.average(dist, weights=[bands[q][0] for q in used])) <= NEAR
+    if used:
+        d_hi = float(
+            np.average(
+                [np.hypot(bands[q][1] - prof[q, 0], bands[q][2] - prof[q, 1]) for q in used],
+                weights=[bands[q][0] for q in used],
+            )
+        )
+        return max(d0, d_hi) if d0 is not None else d_hi
+    return d0
+
+
+def matches(bands: list[tuple[int, float, float]], prof: np.ndarray) -> bool:
+    """Hair chroma within `NEAR` of the profile (`band_distance`)."""
+    d = band_distance(bands, prof)
+    return d is not None and d <= NEAR
 
 
 def black_hair(ycc: np.ndarray, region: np.ndarray, others: list[np.ndarray]) -> np.ndarray | None:
