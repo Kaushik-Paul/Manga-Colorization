@@ -81,6 +81,11 @@ NEAR = 10.0  # mean chroma distance to the profile that counts as "already right
 SUPPORT = 0.25  # share of a head's neighbors that must match the profile
 MIN_HAIR = 300  # hair pixels a head needs
 TONE_RANGE = 25  # half-width of a character's hair tone range, at least (else 1.5 IQR)
+# Solid-black hair (median < DARK_SOLID_TONE) is clamped at 0 so its IQR collapses to ~3 and
+# `med + TONE_RANGE` rejects glossy screentone close-ups of the same black hair (23a198 p30/p34
+# at gray 59-79). Lift the ceiling to DARK_SHADED_TONE (still below brown/blond hair and bald heads).
+DARK_SOLID_TONE = 40.0
+DARK_SHADED_TONE = 85.0
 SKIN_TONE_GAP = 20  # hair this close to the skin's gray can't be told from it
 REGION_TONE = 50  # hair that gets fixed: within this of the head's hair gray ...
 HIGHLIGHT_TONE = 150  # ... plus enclosed pixels at least this far from it (white highlights)
@@ -191,7 +196,9 @@ def fix_region(hair: np.ndarray, gray: np.ndarray, box: Box) -> np.ndarray:
     lim = _near_head(hair.shape, box)
     near = np.abs(gray - tone) <= REGION_TONE
     if tone < DARK_HAIR_TONE:
-        near |= gray <= tone
+        # Solid-black hair (tone ~ 0) is clipped at 0 so +-REGION_TONE only spans [0, 50], dropping
+        # dark-gray shading (54-100); give dark hair the same 100-level window as mid-tone hair.
+        near |= gray <= max(tone, 2 * REGION_TONE)
     core = _components_touching(hair & near & lim, box)
     r = max(1, int(hair.shape[1] * 0.012))
     closed = cv2.morphologyEx(core.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=r)
@@ -260,7 +267,10 @@ def black_hair(ycc: np.ndarray, region: np.ndarray, others: list[np.ndarray]) ->
 def tone_range(tones: list[float]) -> tuple[float, float]:
     q1, med, q3 = np.percentile(tones, [25, 50, 75])
     half = max(TONE_RANGE, 1.5 * (q3 - q1))
-    return float(med - half), float(med + half)
+    hi = float(med + half)
+    if med < DARK_SOLID_TONE:
+        hi = max(hi, DARK_SHADED_TONE)
+    return float(med - half), hi
 
 
 def recolor(colored: Image.Image, gray: np.ndarray, fixes: list[tuple[np.ndarray, np.ndarray]]) -> Image.Image:
