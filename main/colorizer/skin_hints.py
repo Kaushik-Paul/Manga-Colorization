@@ -143,6 +143,10 @@ PUBIC_INK = 140  # page gray below this is ink (hair strokes, outlines, text)
 PUBIC_LIGHT_BODY = 180  # the box's 75th-percentile gray must be this light (tanned or dark skin: left alone)
 PUBIC_KERNEL = 1 / 85  # closing/opening kernel, as a share of the page width (15 px at 1280)
 PUBIC_MAX_INK = 0.6  # a patch with more ink is solid (a dark sleeve, a black balloon), not hair
+# Largest patch share of the page: real pubic hair measures 0.04-0.64 % across tested pages, while
+# screentone shading on thighs/butts or lace bras joined into 3.6-5.8 % neutral-gray blobs
+# (23a198 p37, c266e1 p56/p64) that turned entire bare limbs and bras dead gray.
+PUBIC_MAX_AREA = 0.015
 PUBIC_CHROMA = (-2.0, 4.0)  # Cb, Cr of the hint: near-neutral, a touch warm
 # booru_yolo misses many crotches (no `nopan` box on d1d85f p24, p43, 0be05c p29, p32, all with green,
 # teal or red hair). deepghs `anime_censor_detection` (MIT) finds the genitals themselves; the hair
@@ -154,7 +158,8 @@ CENSOR_LABEL = "pussy"  # pubic hair searches beside `pussy` boxes only (`censor
 CENSOR_LABELS = frozenset({"pussy", "penis"})  # booru_yolo has neither name, so they share one list
 CENSOR_SCORE = 0.2  # the model's F1 threshold is 0.238; d1d85f p24's hair box scored 0.236
 CENSOR_GROW = 1.5  # search area: the box grown by this share of its long side on every side...
-CENSOR_MIN_GROW = 0.05  # ...and by at least this share of the page width
+CENSOR_MIN_GROW = 0.05  # ...by at least this share of the page width...
+CENSOR_MAX_GROW = 0.12  # ...and at most this share, so huge close-ups can't reach up into bras/clothes
 CENSOR_MAX_GRAY = 220  # a patch's median gray: lighter is balloon text or a sneaker's outline
 CENSOR_BACKGROUND = 0.5  # share of the patch AnimeSeg calls background (fingers, jeans: other labels)
 # Median gray of a patch's non-ink pixels. Hair on light skin leaves light gaps (192-241); mosaics
@@ -568,8 +573,10 @@ def _ink_patches(gray: np.ndarray, rect: tuple[int, int, int, int]):
     ink = (sub < PUBIC_INK).astype(np.uint8)
     patch = cv2.morphologyEx(cv2.morphologyEx(ink, cv2.MORPH_CLOSE, disc), cv2.MORPH_OPEN, disc)
     n, comp, stats, _ = cv2.connectedComponentsWithStats(patch)
+    max_area = PUBIC_MAX_AREA * h * w
     for i in range(1, n):
-        if stats[i, cv2.CC_STAT_AREA] < (2 * k) ** 2:
+        area = stats[i, cv2.CC_STAT_AREA]
+        if area < (2 * k) ** 2 or area > max_area:
             continue
         part = comp == i
         if ink[part].mean() <= PUBIC_MAX_INK:
@@ -602,7 +609,7 @@ def censor_hair_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> 
     for x1, y1, x2, y2 in found:
         inside[max(0, y1) : y2, max(0, x1) : x2] = True
     for x1, y1, x2, y2 in found:
-        m = int(max(CENSOR_GROW * max(x2 - x1, y2 - y1), CENSOR_MIN_GROW * w))
+        m = int(min(max(CENSOR_GROW * max(x2 - x1, y2 - y1), CENSOR_MIN_GROW * w), CENSOR_MAX_GROW * w))
         for at, sub, ink, part in _ink_patches(gray, (x1 - m, y1 - m, x2 + m, y2 + m)):
             box = np.zeros(part.shape, bool)
             box[max(0, y1 - at[0].start) : y2 - at[0].start, max(0, x1 - at[1].start) : x2 - at[1].start] = True

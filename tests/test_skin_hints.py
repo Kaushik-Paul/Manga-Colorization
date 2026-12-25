@@ -151,6 +151,22 @@ def test_censor_hair_mask_keeps_hair_beside_the_box_on_light_skin_only():
     assert not sh.censor_hair_mask(gray, inside, labels).any()
 
 
+def test_pubic_and_censor_hair_reject_oversized_screentone_or_bra_blobs():
+    # A wide screentone thigh or connected lace bra (> PUBIC_MAX_AREA of page) must not turn gray.
+    gray = np.full((600, 1000), 245, np.uint8)
+    labels = np.zeros((600, 1000), np.uint8)
+    _hatch(gray, 100, 100, 140, dense=True)  # 19600 px = 3.27 % of page (> 1.5 %)
+    assert not sh.pubic_hair_mask(gray, [(80, 80, 260, 260, "nopan", 0.9)]).any()
+    # Censor search margin reaches 120 px (CENSOR_MAX_GROW * 1000), so a box at x=200..280 covers the blob.
+    assert not sh.censor_hair_mask(gray, [(200, 200, 280, 280, "pussy", 0.5)], labels).any()
+    # A huge close-up pussy box caps its search margin at CENSOR_MAX_GROW of page width.
+    tall = np.full((800, 1000), 245, np.uint8)
+    tall_labels = np.zeros((800, 1000), np.uint8)
+    _hatch(tall, 450, 150, 60, dense=True)  # far above the box (250 px away > 0.12 * 1000 = 120 px)
+    _hatch(tall, 470, 210, 40, dense=True)  # bridge down to box at y=400 if search were uncapped
+    assert not sh.censor_hair_mask(tall, [(400, 400, 600, 700, "pussy", 0.7)], tall_labels)[150:210, 450:510].any()
+
+
 def test_hint_image_gives_pubic_hair_a_neutral_chroma():
     page = Image.new("L", (400, 200), 120)
     mask = np.zeros((200, 400), bool)
