@@ -127,6 +127,7 @@ TAGGER_REVISION = "627aef95638667ddcaa3ac8ae625e88ea5b02f51"
 DARK_TAGS = ("dark_skin", "dark-skinned_male", "dark-skinned_female")
 DARK_PAGE_SCORE = 0.2  # the whole page must score this before its heads are tagged one by one
 DARK_HEAD_SCORE = 0.35  # a head (with its body below) at this score is a dark-skinned character
+DARK_HEAD_BORDERLINE = 0.2  # once a job confirms dark tones, a matching head here also grows (character-clipped)
 DARK_FLOOD_TONE = 20  # grow over pixels within this of the face's median (blurred) tone
 DARK_FLOOD_MAX_TONE = 165  # a lighter face is not dark skin (same limit as DARK_SKIN_LUMA)
 # Share of the inner head box at the seed's tone. A dark face fills it evenly (0.48-0.81 on Netorase
@@ -927,28 +928,66 @@ class SkinHinter:
             log.warning("Censor detection skipped: %s", exc)
             return []
 
-    def dark_bodies(self, page: Image.Image, labels: np.ndarray) -> np.ndarray:
+    def dark_bodies(
+        self, page: Image.Image, labels: np.ndarray, dark_tones: list[float] | None = None
+    ) -> np.ndarray:
         """Skin of dark-skinned characters (`head_flood` from each head the tagger calls
         dark-skinned, `hand_flood` from hands at those heads' tone), eroded like the body mask.
         Empty on pages the tagger finds no dark skin on, and on any error. The page is tagged first
-        (one call); its heads only when it scores, and hands only once a head has grown a mask."""
+        (one call); its heads only when it scores, and hands only once a head has grown a mask (or
+        on a dark-tagged page of a job that already confirmed `dark_tones`, clipped outside each
+        box to the character mask so headless pages catch dark hands and borderline heads don't
+        leak onto gray walls)."""
         empty = np.zeros(labels.shape, bool)
         try:
             heads_model, tagger = self._dark_models()
+            if tagger.dark_score(page) < DARK_PAGE_SCORE:
+                return empty
             heads = [b for b in heads_model.detect(page, conf=HEAD_SCORE) if b[4] == "head"]
-            if not heads or tagger.dark_score(page) < DARK_PAGE_SCORE:
+            known = list(dark_tones) if dark_tones else []
+            if not heads and not known:
                 return empty
             gray = np.asarray(page.convert("L"))
             out, tones = empty.copy(), []
+            char: np.ndarray | None = None
+
+            def clip_to_character(mask: np.ndarray, box: Box) -> np.ndarray:
+                nonlocal char
+                if not mask.any():
+                    return mask
+                if char is None:
+                    char = self.character(page)
+                h, w = mask.shape
+                x1, y1, x2, y2 = (max(0, int(v)) for v in box[:4])
+                in_box = np.zeros((h, w), bool)
+                in_box[y1 : min(h, y2), x1 : min(w, x2)] = True
+                return mask & (in_box | (char >= FALLBACK_CHARACTER))
+
             for box in heads:
-                if tagger.dark_score(page.crop(head_crop(box, page.size))) >= DARK_HEAD_SCORE:
+                score = tagger.dark_score(page.crop(head_crop(box, page.size)))
+                if score >= DARK_HEAD_SCORE:
                     mask, tone = head_flood(gray, box)
                     if tone is not None:
                         out |= mask
                         tones.append(tone)
-            if tones:
+                elif known and score >= DARK_HEAD_BORDERLINE:
+                    mask, tone = head_flood(gray, box)
+                    if tone is not None and any(abs(tone - t) <= HAND_TONE for t in known):
+                        clipped = clip_to_character(mask, box)
+                        if clipped.any():
+                            out |= clipped
+                            tones.append(tone)
+            if dark_tones is not None:
+                for t in tones:
+                    if not any(abs(t - old) <= 5.0 for old in dark_tones):
+                        dark_tones.append(t)
+            hand_tones = tones or known
+            if hand_tones:
                 for box in self._hand_model().detect(page, conf=HAND_SCORE):
-                    out |= hand_flood(gray, box, tones)
+                    mask = hand_flood(gray, box, hand_tones)
+                    if not tones:
+                        mask = clip_to_character(mask, box)
+                    out |= mask
             return erode(out, max(3, int(page.width * 0.006)) | 1) if out.any() else out
         except Exception as exc:
             log.warning("Dark skin search skipped: %s", exc)
@@ -972,19 +1011,23 @@ class SkinHinter:
             log.warning("Skin color from references failed, using the pool's: %s", exc)
             return POOL_COLOR
 
-    def inputs(self, page: Image.Image) -> tuple[list[Box], np.ndarray, np.ndarray]:
+    def inputs(
+        self, page: Image.Image, dark_tones: list[float] | None = None
+    ) -> tuple[list[Box], np.ndarray, np.ndarray]:
         """The model outputs a hint is built from: booru_yolo boxes plus `censor_boxes`, AnimeSeg
         labels and the tagged dark bodies (`dark_bodies`). Raises on booru_yolo or AnimeSeg errors."""
         detector, segmenter = self._models()
         boxes = detector.detect_views(page) + self.censor_boxes(page)
         labels = segmenter.labels(page)
-        return boxes, labels, self.dark_bodies(page, labels)
+        return boxes, labels, self.dark_bodies(page, labels, dark_tones=dark_tones)
 
-    def hint(self, page: Image.Image, color: SkinColor) -> Image.Image | None:
+    def hint(
+        self, page: Image.Image, color: SkinColor, dark_tones: list[float] | None = None
+    ) -> Image.Image | None:
         """RGBA hint for one grayscale page, or None (no bare skin or face found, or any error)."""
         try:
             t = time.perf_counter()
-            boxes, labels, dark = self.inputs(page)
+            boxes, labels, dark = self.inputs(page, dark_tones=dark_tones)
             mask, flat, stats = hint_mask(page, boxes, labels, dark)
             gray = np.asarray(page.convert("L"))
             missed = missed_bare_boxes(boxes, labels)

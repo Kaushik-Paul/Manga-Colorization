@@ -18,6 +18,7 @@ same name, entry names, order and non-image files as the upload.
 from __future__ import annotations
 
 import contextvars
+import inspect
 import io
 import logging
 import os
@@ -745,6 +746,7 @@ class Worker:
         )
         hinter = self.skin_hinter if job.options.skin_hints else None
         skin_color = hinter.skin_color(references if ref_color else []) if hinter else None
+        dark_tones: list[float] = []
         finished_pages = len(finished)
         job = store.update(
             job_id,
@@ -819,7 +821,9 @@ class Worker:
                         prepared = next_prep.result()
                         next_prep = None
                     else:
-                        prepared = self._prepare_chunk([by_index[i] for i in chunk], skin_color, stop_check)
+                        prepared = self._prepare_chunk(
+                            [by_index[i] for i in chunk], skin_color, stop_check, dark_tones
+                        )
                     prep_wait += time.perf_counter() - t
                     if prepared is None:
                         stop_prep.set()
@@ -847,7 +851,7 @@ class Worker:
 
                     if n + 1 < len(chunks):
                         next_entries = [by_index[i] for i in chunks[n + 1]]
-                        next_prep = cpu.submit(self._prepare_chunk, next_entries, skin_color, stop_check)
+                        next_prep = cpu.submit(self._prepare_chunk, next_entries, skin_color, stop_check, dark_tones)
 
                     if n == 0 and hair_prefetch is not None:
                         self._enqueue_hair_prefetch(
@@ -1046,6 +1050,7 @@ class Worker:
         entries: list[PageEntry],
         skin_color: SkinColor | None = None,
         stop_check: Callable[[], bool] = lambda: False,
+        dark_tones: list[float] | None = None,
     ) -> _PreparedChunk | None:
         """Open a chunk's pages and compute CPU skin hints (bails early if `stop_check` trips)."""
         if stop_check():
@@ -1054,10 +1059,16 @@ class Worker:
         hints = None
         if skin_color is not None and self.skin_hinter is not None:
             raw_hints = []
+            accepts_tones = (
+                dark_tones is not None and "dark_tones" in inspect.signature(self.skin_hinter.hint).parameters
+            )
             for s in sources:
                 if stop_check():
                     return None
-                raw_hints.append(self.skin_hinter.hint(s.convert("RGB"), skin_color))
+                if accepts_tones:
+                    raw_hints.append(self.skin_hinter.hint(s.convert("RGB"), skin_color, dark_tones=dark_tones))
+                else:
+                    raw_hints.append(self.skin_hinter.hint(s.convert("RGB"), skin_color))
             hints = raw_hints if any(h is not None for h in raw_hints) else None
         return _PreparedChunk(entries, sources, hints)
 

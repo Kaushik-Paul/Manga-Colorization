@@ -531,6 +531,41 @@ def test_dark_bodies_grow_hands_only_after_a_dark_head():
     assert not mask.any() and calls == 0  # no dark head: hands are never detected
 
 
+def test_dark_bodies_reuses_job_tones_for_headless_hands_and_borderline_heads():
+    gray = _dark_hand_page()
+    # Connect the body to a gray-120 wall on the right so a borderline head leaks unless character-clipped.
+    gray[130:190, 230:270] = 120
+    page = Image.fromarray(gray).convert("RGB")
+    labels = np.zeros((400, 400), np.uint8)
+    char = np.zeros((400, 400), np.float32)
+    char[:, :255] = 1.0  # character stops before the wall at x=260
+
+    # 1. Headless dark-tagged page with job-confirmed dark_tones catches matching dark hands only.
+    h = _hinter([])
+    h._heads, h._tagger = _Heads([]), _Tagger(0.9, 0.0)
+    h._hands = _Hands([(25, 325, 55, 355, "hand", 0.9), (85, 325, 115, 355, "hand", 0.9)])
+    h.character = lambda _im: char
+    tones = [120.0]
+    m_hands = h.dark_bodies(page, labels, dark_tones=tones)
+    assert m_hands[340, 40] and not m_hands[340, 100] and h._hands.calls == 1
+
+    # 2. Borderline head (0.20 <= score < 0.35) matching job tones grows body, clipped off the gray wall.
+    h2 = _hinter([])
+    h2._heads, h2._tagger = _Heads([(150, 50, 210, 110, "head", 0.9)]), _Tagger(0.9, 0.22)
+    h2._hands = _Hands([(25, 325, 55, 355, "hand", 0.9)])
+    h2.character = lambda _im: char
+    m_border = h2.dark_bodies(page, labels, dark_tones=[120.0])
+    assert m_border[80, 180] and m_border[150, 180] and m_border[340, 40]
+    assert not m_border[150, 300]  # gray wall outside character mask is clipped off
+
+    # 3. Same borderline head with mismatched job tone or empty job tones stays rejected.
+    h3 = _hinter([])
+    h3._heads, h3._tagger, h3._hands = _Heads([(150, 50, 210, 110, "head", 0.9)]), _Tagger(0.9, 0.22), _Hands([])
+    h3.character = lambda _im: char
+    assert not h3.dark_bodies(page, labels, dark_tones=[60.0]).any()
+    assert not h3.dark_bodies(page, labels, dark_tones=[]).any()
+
+
 def test_label_cache_distinguishes_dimensions_and_falls_back_at_capacity(monkeypatch):
     segmenter = object.__new__(sh.SkinSegmenter)
     calls = []
