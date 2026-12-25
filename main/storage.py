@@ -89,6 +89,7 @@ class Storage(Protocol):
     def list(self, prefix: str) -> list[str]: ...
     def list_objects(self, prefix: str) -> list[ObjectInfo]: ...
     def size(self, key: str) -> int | None: ...
+    def delete(self, key: str) -> bool: ...
     def delete_prefix(self, prefix: str) -> int: ...
     def download_url(self, key: str, file_name: str, ttl: timedelta) -> str: ...
     def usage_bytes(self) -> int: ...
@@ -190,6 +191,13 @@ class LocalStorage:
         path = self._path(key)
         return path.stat().st_size if path.is_file() else None
 
+    def delete(self, key: str) -> bool:
+        path = self._path(key)
+        if path.is_file():
+            path.unlink()
+            return True
+        return False
+
     def delete_prefix(self, prefix: str) -> int:
         keys = self.list(prefix)
         for key in keys:
@@ -262,6 +270,15 @@ class GCSStorage:
     def size(self, key: str) -> int | None:
         blob = self._bucket.get_blob(key)
         return None if blob is None else blob.size
+
+    def delete(self, key: str) -> bool:
+        from google.api_core.exceptions import NotFound
+
+        try:
+            self._bucket.blob(key).delete()
+            return True
+        except NotFound:
+            return False
 
     def delete_prefix(self, prefix: str) -> int:
         if not prefix.strip("/"):
