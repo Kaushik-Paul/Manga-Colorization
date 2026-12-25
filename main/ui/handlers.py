@@ -18,6 +18,7 @@ import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import gradio as gr
 from gradio.data_classes import FileData, ListFiles
@@ -42,7 +43,15 @@ from main.jobs import (
     Worker,
 )
 from main.quota import HubQuota
-from main.ui.render import JobView, human_duration, job_list, library_list, recent_jobs, status_bar
+from main.ui.render import (
+    JobView,
+    colab_refusal_banner,
+    human_duration,
+    job_list,
+    library_list,
+    recent_jobs,
+    status_bar,
+)
 
 log = logging.getLogger("app")
 
@@ -79,6 +88,7 @@ class Services:
     quota: HubQuota
     quota_reserve_s: float
     call_times: CallTimes
+    colab_breaker: Any = None
 
 
 def keep_original_name(component: gr.File) -> gr.File:
@@ -142,16 +152,19 @@ def _compare(ws: Path, colored: Path):
     return before, after.resize(before.size, Image.LANCZOS)
 
 
-def _worker_state(jobs: list[Job]) -> str:
+def _worker_state(jobs: list[Job], colab_paused: bool = False) -> str:
     running = [j for j in jobs if j.status in (RUNNING, "preparing", "packaging")]
     if running:
         name = running[0].name
         return f"Colorizing {name[:28] + '…' if len(name) > 29 else name}"
     waiting = [j for j in jobs if j.status == WAITING_QUOTA and j.wait_until]
     if waiting:
-        return f"Paused for quota ({human_duration(min(j.wait_until for j in waiting) - time.time())})"
+        dur = human_duration(min(j.wait_until for j in waiting) - time.time())
+        return f"Colab paused · quota wait ({dur})" if colab_paused else f"Paused for quota ({dur})"
     queued = sum(j.status == "queued" for j in jobs)
-    return f"{queued} queued" if queued else "Idle"
+    if queued:
+        return f"{queued} queued · Colab paused" if colab_paused else f"{queued} queued"
+    return "Idle · Colab paused" if colab_paused else "Idle"
 
 
 class Handlers:
@@ -211,19 +224,30 @@ class Handlers:
         remaining_calls = math.ceil((job.to_color - job.done_pages) / settings.max_pages_per_call)
         return remaining_calls * per_call
 
+    def _colab_refusal(self) -> dict | None:
+        if self.s.colab_breaker is None:
+            return None
+        try:
+            return self.s.colab_breaker.check()
+        except Exception:
+            log.exception("Could not check Colab refusal status")
+            return None
+
     def _render(self, selected: str | None) -> tuple[str, str]:
         jobs = self.s.store.list()
         shown = recent_jobs(jobs)
+        refusal = self._colab_refusal()
+        colab_paused = refusal is not None
         views = [
             JobView(j, eta_seconds=self._eta(j),
                     download_url=self._download_url(j) if j.status == DONE or j.partial_pages else None,
-                    selected=j.id == selected)
+                    selected=j.id == selected, colab_paused=colab_paused)
             for j in shown
         ]  # fmt: skip
         # Page polls only re-read the quota every 5 min; the worker refreshes it around jobs.
-        stats = status_bar(
+        stats = colab_refusal_banner(refusal) + status_bar(
             self.s.quota.snapshot(max_age=300), self.s.quota_reserve_s, self._storage_bytes(),
-            STORAGE_FREE_TIER_BYTES, _worker_state(jobs),
+            STORAGE_FREE_TIER_BYTES, _worker_state(jobs, colab_paused=colab_paused),
         )  # fmt: skip
         return job_list(views, hidden=len(jobs) - len(shown)), stats
 
@@ -379,6 +403,13 @@ class Handlers:
         if action == "quota":  # refresh button on the quota pill
             if self.s.quota.refresh() is None:
                 gr.Warning("Couldn't read the GPU quota from Hugging Face right now.")
+            return selected, *_unchanged()
+        if action == "colab_reset":  # clear shared colab-pool/refused.json lock and resume Colab
+            if self.s.colab_breaker is not None:
+                self.s.colab_breaker.clear()
+            resumed = self.s.store.resume_waiting_quota("Colab lock cleared; resuming")
+            extra = f" Resumed {resumed} waiting job{'s' if resumed != 1 else ''}." if resumed else ""
+            gr.Info(f"Colab lock cleared. Colab fallback resumed.{extra}")
             return selected, *_unchanged()
         job = self.s.store.get(job_id)
         if job is None:

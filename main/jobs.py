@@ -1295,5 +1295,5 @@ class Worker:
             shutil.rmtree(self.workspace(job.id), ignore_errors=True)
         if self.work_dir.exists():
             for d in self.work_dir.iterdir():
-                if d.is_dir() and d.name not in known:
+                if d.is_dir() and d.name not in known and d.name != "colab-pool":
                     shutil.rmtree(d, ignore_errors=True)

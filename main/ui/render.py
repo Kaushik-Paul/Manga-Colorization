@@ -12,6 +12,8 @@ from __future__ import annotations
 import html
 import time
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
 from main.jobs import (
     ACTIVE,
@@ -84,12 +86,69 @@ def _button(action: str, job_id: str, label: str, kind: str = "ghost", confirm: 
     return f'<button type="button" class="mc-btn mc-btn-{kind}" {attrs}>{html.escape(label)}</button>'
 
 
+COLAB_URL = "https://colab.research.google.com"
+COLAB_PAUSED_TEXT = "Colab paused after refusal — check Colab in browser"
+
+
+def _format_refusal_time(ts: Any, now: float | None = None) -> str:
+    if ts is None or ts == "":
+        return "unknown time"
+    epoch: float | None = None
+    if isinstance(ts, (int, float)):
+        epoch = float(ts)
+    elif isinstance(ts, str):
+        try:
+            epoch = float(ts)
+        except ValueError:
+            try:
+                epoch = datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return ts
+    if epoch is None:
+        return str(ts)
+    utc = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(epoch))
+    rel = relative_time(epoch, now)
+    return f"{utc} ({rel})" if rel else utc
+
+
+def colab_refusal_banner(refusal: dict[str, Any] | None, now: float | None = None) -> str:
+    """Red/warning banner shown whenever `colab-pool/refused.json` exists; empty string when absent."""
+    if not refusal:
+        return ""
+    source = html.escape(str(refusal.get("source") or "unknown"))
+    when = html.escape(_format_refusal_time(refusal.get("timestamp"), now))
+    status_code = refusal.get("status_code")
+    reason = html.escape(str(refusal.get("reason") or "Allocation refused"))
+    status_part = f"HTTP {html.escape(str(status_code))} · " if status_code is not None else ""
+    confirm = (
+        f"Have you checked {COLAB_URL} in your browser? "
+        "Resetting deletes colab-pool/refused.json and resumes Colab fallback."
+    )
+    return (
+        '<div class="mc-banner mc-banner-danger" data-key="colab-refusal-banner" role="alert">'
+        '<div class="mc-banner-body">'
+        '<div class="mc-banner-head">'
+        "<strong>Colab fallback paused after refusal</strong>"
+        f'<span class="mc-chip mc-chip-failed">Tripped by {source}</span>'
+        "</div>"
+        f'<p class="mc-banner-meta">{status_part}{reason} · {when}</p>'
+        '<p class="mc-banner-hint">Jobs continue on ZeroGPU only until you check Google Colab '
+        "and reset the shared lock.</p>"
+        "</div>"
+        '<div class="mc-banner-actions">'
+        f'<a class="mc-btn" href="{COLAB_URL}" target="_blank" rel="noopener noreferrer">Open Google Colab ↗</a>'
+        f'{_button("colab_reset", "-", "Reset Colab Lock", kind="danger", confirm=confirm)}'
+        "</div></div>"
+    )
+
+
 @dataclass
 class JobView:
     job: Job
     eta_seconds: float | None = None
     download_url: str | None = None
     selected: bool = False
+    colab_paused: bool = False
 
 
 def job_card(view: JobView, now: float | None = None) -> str:
@@ -115,6 +174,13 @@ def job_card(view: JobView, now: float | None = None) -> str:
         detail = f"{html.escape(job.message)} in {human_duration(job.finished - job.started)}"
     else:
         detail = html.escape(job.message or "")
+    if (
+        view.colab_paused
+        and job.status in (QUEUED, WAITING_QUOTA)
+        and "Colab paused after refusal" not in (job.message or "")
+    ):
+        sep = " · " if detail else ""
+        detail += f'{sep}<span class="mc-bad">{html.escape(COLAB_PAUSED_TEXT)}</span>'
     if job.failed_pages:
         detail += f' <span class="mc-warn">· {len(job.failed_pages)} pages kept uncolored</span>'
 
@@ -274,7 +340,7 @@ def status_bar(
             )
         )
     pills.append(stat_pill("Worker", worker_state, "live" if worker_state.startswith("Colorizing") else ""))
-    return '<div class="mc-stats">' + "".join(pills) + "</div>"
+    return '<div class="mc-stats" data-key="stats-grid">' + "".join(pills) + "</div>"
 
 
 RETENTION_DAYS = 30  # bucket lifecycle rule: objects are deleted 30 days after upload

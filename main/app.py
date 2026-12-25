@@ -39,6 +39,7 @@ from main import storage as storage_mod  # noqa: E402
 from main.colorizer.segment import character_mask  # noqa: E402
 from main.colorizer.hair import HairFixer  # noqa: E402
 from main.colorizer.skin_hints import get_skin_hinter  # noqa: E402
+from main.colab import breaker_from_settings  # noqa: E402
 from main.config import settings  # noqa: E402
 from main.gpu_client import DirectGpuClient, SpaceGpuClient  # noqa: E402
 from main.jobs import Budget, JobStore, Worker  # noqa: E402
@@ -66,12 +67,15 @@ QUOTA_RESERVE_S = settings.gpu_quota_reserve_minutes * 60
 QUOTA = HubQuota(os.environ.get("HF_TOKEN"), QUOTA_RESERVE_S, fallback=BUDGET)  # real ZeroGPU quota
 
 CALL_TIMES = ui.CallTimes()  # GPU call times for the job cards' ETA
+COLAB_BREAKER = breaker_from_settings(settings, storage=STORAGE)
 SPACE_GPU = _gpu_client()
 WORKER_GPU, WORKER_BUDGET = SPACE_GPU, QUOTA
 if settings.colab_fallback:
     from main.colab import wrap_for_fallback
 
-    WORKER_GPU, WORKER_BUDGET = wrap_for_fallback(SPACE_GPU, QUOTA, settings, call_page_seconds=3.5)
+    WORKER_GPU, WORKER_BUDGET = wrap_for_fallback(
+        SPACE_GPU, QUOTA, settings, call_page_seconds=3.5, storage=STORAGE, breaker=COLAB_BREAKER
+    )
 
 WORKER = Worker(
     STORE,
@@ -107,7 +111,7 @@ def _start_quota_anchor() -> QuotaAnchor | None:
 
 
 QUOTA_ANCHOR = _start_quota_anchor()
-SERVICES = ui.Services(STORAGE, STORE, WORKER, QUOTA, QUOTA_RESERVE_S, CALL_TIMES)
+SERVICES = ui.Services(STORAGE, STORE, WORKER, QUOTA, QUOTA_RESERVE_S, CALL_TIMES, colab_breaker=COLAB_BREAKER)
 
 
 def gpu_handoff(handoff_id: str, key: str) -> dict:
@@ -125,6 +129,15 @@ def gpu_anchor(key: str) -> dict:
     if not auth.verify_internal(key):
         raise gr.Error("Unauthorized.")
     return gpu.anchor_on_gpu()
+
+
+def colab_reset(key: str) -> dict:
+    """Hidden endpoint to delete `colab-pool/refused.json` and resume Colab fallback."""
+    if not auth.verify_internal(key):
+        raise gr.Error("Unauthorized.")
+    deleted = COLAB_BREAKER.clear()
+    resumed = STORE.resume_waiting_quota("Colab lock cleared; resuming")
+    return {"deleted": deleted, "resumed_jobs": resumed}
 
 
 def _register_internal_apis() -> None:
@@ -150,6 +163,16 @@ def _register_internal_apis() -> None:
         api_name="gpu_anchor",
         concurrency_limit=1,
         concurrency_id=GPU_CONCURRENCY,
+    )
+    with gr.Column(visible=False):
+        reset_key, reset_out = gr.Textbox(), gr.JSON()
+        reset_btn = gr.Button()
+    reset_btn.click(
+        colab_reset,
+        inputs=[reset_key],
+        outputs=reset_out,
+        api_name="colab_reset",
+        concurrency_limit=2,
     )
     probe.register(GPU_CONCURRENCY)
 

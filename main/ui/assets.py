@@ -58,6 +58,17 @@ footer { display: none !important; }
 .mc-title { margin: 0; font-size: 22px; font-weight: 750; letter-spacing: -.02em; color: var(--mc-text); }
 .mc-sub { margin: 2px 0 0; color: var(--mc-muted); font-size: 13.5px; }
 
+/* ---------- alert banners ---------- */
+.mc-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  border-radius: 14px; padding: 12px 16px; margin-bottom: 10px; box-shadow: var(--mc-shadow); }
+.mc-banner-danger { background: color-mix(in srgb, var(--mc-bad) 11%, var(--mc-card));
+  border: 1px solid color-mix(in srgb, var(--mc-bad) 45%, var(--mc-border)); }
+.mc-banner-body { flex: 1 1 320px; min-width: 0; }
+.mc-banner-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--mc-text); font-size: 14px; }
+.mc-banner-meta { margin: 4px 0 0; font-size: 12.5px; color: var(--mc-text); word-break: break-word; }
+.mc-banner-hint { margin: 3px 0 0; font-size: 12px; color: var(--mc-muted); }
+.mc-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; }
+
 /* ---------- stat pills ---------- */
 .mc-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
 .mc-stat { background: var(--mc-card); border: 1px solid var(--mc-border); border-radius: 14px; padding: 10px 14px;
@@ -117,6 +128,7 @@ footer { display: none !important; }
 .mc-job-count { color: var(--mc-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mc-job-meta { font-size: 12px; color: var(--mc-muted); margin-top: 4px; }
 .mc-warn { color: var(--mc-warn); }
+.mc-bad { color: var(--mc-bad); font-weight: 550; }
 .mc-error { margin-top: 8px; font-size: 12px; color: var(--mc-bad); }
 .mc-error pre { white-space: pre-wrap; font-size: 11.5px; margin: 6px 0 0; }
 .mc-job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }

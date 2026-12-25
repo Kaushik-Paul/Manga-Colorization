@@ -6,7 +6,8 @@ import gradio as gr
 import pytest
 
 from main import auth, ui
-from main.jobs import Budget, JobOptions, JobStore, Worker
+from main.colab import ColabRefusalBreaker
+from main.jobs import WAITING_QUOTA, Budget, JobOptions, JobStore, Worker
 from main.quota import HubQuota
 from main.storage import LocalStorage
 from main.ui.handlers import SIGNED_OUT, CallTimes, Handlers
@@ -20,7 +21,8 @@ def services(tmp_path, monkeypatch):
     store = JobStore(storage)
     worker = Worker(store, FakeGpu(), tmp_path / "work")  # never started
     quota = HubQuota(None, 180, fallback=Budget(storage, 2400))
-    return ui.Services(storage, store, worker, quota, 180, CallTimes())
+    breaker = ColabRefusalBreaker(storage=storage)
+    return ui.Services(storage, store, worker, quota, 180, CallTimes(), colab_breaker=breaker)
 
 
 def test_build_ui_registers_extra_apis(services):
@@ -106,3 +108,40 @@ def test_library_preview_of_a_gone_archive_warns(services, tmp_path):
     with pytest.warns(UserWarning):
         result = h.job_action("libview:20261126-103908-f116bc:1", token, "previous")
     assert result[0] == "previous"
+
+
+def test_colab_refusal_banner_and_authenticated_reset(services, tmp_path):
+    h = Handlers(services)
+    token = auth.issue_session()
+    job = services.store.create(make_archive(tmp_path / "a.zip"), "chapter.cbz", JobOptions())
+    services.store.update(job.id, persist=True, status=WAITING_QUOTA, wait_until=9_999_999_999.0)
+
+    # Absent lock: no banner, no paused status message.
+    jobs_html, stats_html, _ = h.refresh(token, None, "")
+    assert "colab-refusal-banner" not in stats_html
+    assert "Colab paused after refusal" not in jobs_html
+
+    # Trip breaker: banner appears and queued/waiting jobs show paused status.
+    services.colab_breaker.write(503, "DENYLISTED", source="translator")
+    jobs_html, stats_html, _ = h.refresh(token, None, "")
+    assert "colab-refusal-banner" in stats_html
+    assert "Tripped by translator" in stats_html
+    assert "HTTP 503" in stats_html
+    assert "https://colab.research.google.com" in stats_html
+    assert "Reset Colab Lock" in stats_html
+    assert "Colab paused after refusal — check Colab in browser" in jobs_html
+
+    # Unauthenticated reset is rejected and leaves lock intact.
+    with pytest.raises(gr.Error):
+        h.job_action("colab_reset:-:1", "forged", None)
+    assert services.colab_breaker.check(force=True) is not None
+
+    # Authenticated reset deletes lock, wakes WAITING_QUOTA jobs, and hides banner.
+    h.job_action("colab_reset:-:2", token, None)
+    assert services.colab_breaker.check(force=True) is None
+    resumed = services.store.get(job.id)
+    assert resumed.status == "queued" and resumed.wait_until is None
+
+    jobs_html, stats_html, _ = h.refresh(token, None, "")
+    assert "colab-refusal-banner" not in stats_html
+    assert "Colab paused after refusal" not in jobs_html
