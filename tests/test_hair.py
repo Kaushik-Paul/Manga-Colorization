@@ -62,9 +62,20 @@ def test_fix_region_takes_the_shadows_of_dark_hair_only():
     region = H.fix_region(hair, gray, (40, 20, 100, 80, "head", 0.9))
     assert region[30, 50] and region[70, 50]  # the hair and its shadows
     assert not region[50, 120]
+    # Solid-black hair (tone ~ 0) also takes its dark-gray shading (<= 100), not brown neighbors (110).
+    gray[20:80, 40:100], gray[60:80, 40:100], gray[20:80, 100:150] = 2, 75, 110
+    region = H.fix_region(hair, gray, (40, 20, 100, 80, "head", 0.9))
+    assert region[30, 50] and region[70, 50] and not region[50, 120]
     gray[20:80, 40:100], gray[20:80, 100:150] = 200, 10  # light hair touching black hair
     region = H.fix_region(hair, gray, (40, 20, 100, 80, "head", 0.9))
     assert region[30, 50] and not region[50, 120]
+
+
+def test_tone_range_lifts_ceiling_for_solid_black_hair_only():
+    lo, hi = H.tone_range([0.0] * 15 + [5.0] * 5)
+    assert lo < 0 and hi == H.DARK_SHADED_TONE  # includes glossy dark-gray close-ups (59-79)
+    lo_mid, hi_mid = H.tone_range([120.0] * 20)
+    assert (lo_mid, hi_mid) == (120.0 - H.TONE_RANGE, 120.0 + H.TONE_RANGE)
 
 
 def test_profile_takes_the_common_color_and_matches_by_distance():
