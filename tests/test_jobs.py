@@ -920,3 +920,39 @@ def test_zero_cover_archive_bootstraps_chunk0_references_and_hair_fix(env):
     assert store.get(job.id).status == jobs.DONE
     assert [c["refs"] for c in gpu.calls] == [0, 4]
     assert hair_calls == [{"refs": 4, "hair": True, "clothes": False, "black": False}]
+
+
+def test_zero_cover_chunk0_is_retroactively_palette_guarded(env):
+    import numpy as np
+
+    # Single-chunk 0-cover archive (4 pages): 3 clean warm pages + 1 blue/cyan outlier page.
+    # Chunk 0 runs with palette=None, then bootstrap builds the warm palette and _guard_chunk0
+    # pulls the outlier page's cyan/blue pixels toward the warm palette before packaging.
+    storage, store, tmp = env
+    archive = tmp / "single_chunk_nocover.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for i in range(1, 5):
+            zf.writestr(f"{i}.jpg", _jpg(150))
+
+    class MixedChunk0Gpu(FakeGpu):
+        def colorize(self, pages, references, chain, options, skin=(), hints=None):
+            outs = []
+            for idx, p in enumerate(pages):
+                color = (40, 185, 235) if idx == 3 else (230, 180, 155)
+                outs.append(Image.new("RGB", p.size, color))
+            return GpuResult(images=outs, gpu_seconds=1.0)
+
+    job = store.create(archive, "single_chunk_nocover.zip", JobOptions())
+    run_all(
+        store,
+        MixedChunk0Gpu(),
+        tmp,
+        character_mask=lambda im: np.ones((im.height, im.width), np.float32),
+    )
+    assert store.get(job.id).status == jobs.DONE
+    out_zip = storage.root / "colorization/colored" / job.id / "single_chunk_nocover.zip"
+    with zipfile.ZipFile(out_zip) as zf:
+        p4 = np.asarray(Image.open(io.BytesIO(zf.read("4.jpg"))).convert("YCbCr"), np.float32)
+    # Page 4 started electric cyan/blue (Cb ~ +40, Cr ~ -55); after retroactive chunk-0 guard it is warm.
+    assert float(p4[..., 2].mean() - 128.0) > 0.0
+    assert float(p4[..., 1].mean() - 128.0) < 0.0

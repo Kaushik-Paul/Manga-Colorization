@@ -905,6 +905,10 @@ class Worker:
             self.budget.save()
         if not bootstrapped_done:
             bootstrapped = self._bootstrap_references(job, gray)
+            if bootstrapped and self.character_mask and job.options.palette_guard:
+                palette = reference_palette(bootstrapped, cool_min_share=BOOTSTRAP_COOL_MIN_SHARE)
+        if not ref_color and palette is not None and self.character_mask and job.options.palette_guard:
+            self._guard_chunk0(job, gray, by_index, taken, set(failed), palette)
         if hair_active:
             store.update(job_id, message="Fixing hair and clothes colors")
             self._fix_hair(job, gray, ref_color, by_index, taken, set(failed), prefetch=hair_prefetch)
@@ -1117,6 +1121,38 @@ class Worker:
         except Exception as exc:
             log.warning("Palette guard skipped: %s", exc)
             return image
+
+    def _guard_chunk0(
+        self,
+        job: Job,
+        gray: list[int],
+        by_index: dict[int, PageEntry],
+        taken: set[str],
+        failed: set[str],
+        palette: np.ndarray,
+    ) -> None:
+        """Apply the bootstrapped cool-color guard to chunk-0 pages on 0-cover archives (they ran
+        before the bootstrap palette existed). Changed pages are re-encoded in place."""
+        fixed = 0
+        for index in gray[: self.chunk_size]:
+            if by_index[index].name in failed:
+                continue
+            path = self._page_file(job, index)
+            if path is None:
+                continue
+            try:
+                with Image.open(path) as img:
+                    guarded, moved = guard_cool_colors(img.convert("RGB"), palette, self.character_mask)
+            except Exception as exc:
+                log.warning("Chunk-0 palette guard skipped on page %d: %s", index, exc)
+                continue
+            if moved > 0:
+                data, ext = encode_page(guarded, by_index[index], taken)
+                path.unlink()
+                (path.parent / f"{index:05d}{ext}").write_bytes(data)
+                fixed += 1
+        if fixed:
+            log.info("Job %s: guarded %d chunk-0 page(s) with bootstrap palette", job.id, fixed)
 
     def _save_chunk(
         self, job: Job, first: int, entries: list[PageEntry], outputs: list[Image.Image], taken: set[str]
