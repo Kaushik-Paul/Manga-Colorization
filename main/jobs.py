@@ -42,6 +42,7 @@ from PIL import Image
 
 from main.archive import ArchiveError, PageEntry, read_pages
 from main.colorizer.postprocess import (
+    BOOTSTRAP_COOL_MIN_SHARE,
     DEFAULT_PRESET,
     PRESETS,
     guard_cool_colors,
@@ -724,7 +725,11 @@ class Worker:
                     len(references),
                 )
         skin = self._skin_references()
-        palette = reference_palette(references) if self.character_mask and job.options.palette_guard else None
+        palette = (
+            reference_palette(references, cool_min_share=BOOTSTRAP_COOL_MIN_SHARE)
+            if self.character_mask and job.options.palette_guard and not ref_color
+            else (reference_palette(references) if self.character_mask and job.options.palette_guard else None)
+        )
         hinter = self.skin_hinter if job.options.skin_hints else None
         skin_color = hinter.skin_color(references if ref_color else []) if hinter else None
         finished_pages = len(finished)
@@ -816,7 +821,7 @@ class Worker:
                         if bootstrapped:
                             references = bootstrapped
                             if self.character_mask and job.options.palette_guard:
-                                palette = reference_palette(references)
+                                palette = reference_palette(references, cool_min_share=BOOTSTRAP_COOL_MIN_SHARE)
                             log.info(
                                 "Job %s: bootstrapped %d chunk-0 reference(s) for 0-cover archive",
                                 job_id,
