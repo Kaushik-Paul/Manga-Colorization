@@ -180,15 +180,22 @@ def composite_passes(
 PALETTE_SIZE = 16  # k-means colors taken from the archive's colored pages
 _PALETTE_MIN_CHROMA = 6.0  # reference pixels below this are gray and say nothing about color
 _PALETTE_MIN_SHARE = 0.02  # drop tiny clusters (title text, rating badges) that disable the cool guard
+BOOTSTRAP_COOL_MIN_SHARE = 0.05  # stricter share for cool clusters from unguarded 0-cover chunk-0 refs
 _GUARD_NEAR = 8.0  # chroma distance to the nearest reference color that is left alone
-_GUARD_FAR = 20.0  # from this distance on, the pixel is pulled in fully (to _GUARD_NEAR)
+_GUARD_FAR = 20.0  # from this distance on, the pixel is pulled all the way to the nearest reference color
 _GUARD_MIN_AREA = 0.002  # pages with fewer outlier pixels skip the character mask (saves ~1 s CPU)
 
 
-def reference_palette(images: list[Image.Image], k: int = PALETTE_SIZE, seed: int = 0) -> np.ndarray | None:
+def reference_palette(
+    images: list[Image.Image],
+    k: int = PALETTE_SIZE,
+    seed: int = 0,
+    cool_min_share: float = _PALETTE_MIN_SHARE,
+) -> np.ndarray | None:
     """The main colors (Cb, Cr offsets from neutral, shape (n, 2)) of the colored reference pages,
-    by k-means on their colored pixels, dropping clusters below `_PALETTE_MIN_SHARE` so tiny title
-    letters or publisher logos don't unlock stray cyan/blue/green everywhere. None if too little color."""
+    by k-means on their colored pixels, dropping clusters below `_PALETTE_MIN_SHARE` (and cool
+    clusters below `cool_min_share`, used by 0-cover bootstrap refs so 2 % unguarded chunk-0 cyan
+    streaks don't disable the cool guard). None if too little color."""
     pts = []
     for img in images:
         small = img.convert("RGB")
@@ -216,14 +223,18 @@ def reference_palette(images: list[Image.Image], k: int = PALETTE_SIZE, seed: in
         if done:
             break
     shares = np.bincount(label, minlength=len(centers)) / len(pts)
-    kept = centers[shares >= _PALETTE_MIN_SHARE]
+    is_cool = (centers[:, 1] < -2.0) | ((centers[:, 0] > 6.0) & (centers[:, 1] < 6.0))
+    need = np.where(is_cool, cool_min_share, _PALETTE_MIN_SHARE)
+    kept = centers[shares >= need]
     return (kept if len(kept) else centers).astype(np.float32)
 
 
 def _cool_outliers(cb: np.ndarray, cr: np.ndarray, palette: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Per pixel: pull strength in [0, 1] and the chroma it is pulled to. Cool hues — green/cyan
     (`Cr < -2`) and blue/cobalt/indigo (`Cb > 6` with `Cr < 6`) — far from every reference color
-    get pulled in; warm colors (skin, brown/red/blond hair, pink/magenta) never move."""
+    get pulled to the nearest reference color (pixels within `_GUARD_NEAR` have `t = 0` and never
+    move; stopping short at `_GUARD_NEAR` left cyan that `_enhance` re-amplified). Warm colors
+    (skin, brown/red/blond hair, pink/magenta) never move."""
     c = np.stack([cb, cr], -1)
     d = np.linalg.norm(c[..., None, :] - palette, axis=-1)
     nearest = palette[d.argmin(-1)]
@@ -233,8 +244,7 @@ def _cool_outliers(cb: np.ndarray, cr: np.ndarray, palette: np.ndarray) -> tuple
     green_cyan = np.clip((-cr - 2.0) / 6.0, 0.0, 1.0)
     blue_indigo = np.clip((cb - 6.0) / 6.0, 0.0, 1.0) * np.clip((6.0 - cr) / 6.0, 0.0, 1.0)
     t *= np.maximum(green_cyan, blue_indigo)
-    target = nearest + (c - nearest) * (_GUARD_NEAR / np.maximum(dist, 1e-3))[..., None]
-    return t, target
+    return t, nearest
 
 
 def guard_cool_colors(

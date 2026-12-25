@@ -885,11 +885,13 @@ def test_filter_reference_pages_drops_duotone_and_banners_but_keeps_lone_night_c
 def test_zero_cover_archive_bootstraps_chunk0_references_and_hair_fix(env):
     from main.references import pick_bootstrap_references
 
-    # Clean warm peach page beats a blue-streaked page and a near-white page.
+    # Clean warm peach page beats a blue-streaked page, a cyan-streaked page, and a near-white page.
     clean = Image.new("RGB", (120, 160), (235, 185, 160))
     blue_bad = Image.new("RGB", (120, 160), (40, 160, 235))
+    cyan_bad = Image.new("RGB", (120, 160), (235, 185, 160))
+    cyan_bad.paste((155, 215, 220), (0, 0, 120, 20))  # 12.5 % soft cyan (Cb ~ +4, Cr ~ -12)
     blank = Image.new("RGB", (120, 160), (245, 245, 245))
-    picked = pick_bootstrap_references([blank, blue_bad, clean], max_refs=4)
+    picked = pick_bootstrap_references([blank, blue_bad, cyan_bad, clean], max_refs=4)
     assert len(picked) == 1
 
     # On a 0-cover multi-chunk archive, chunk 0 runs with 0 refs, chunk 1 gets the clean chunk-0

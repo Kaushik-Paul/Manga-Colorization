@@ -2,6 +2,7 @@ import numpy as np
 from PIL import Image
 
 from main.colorizer.postprocess import (
+    BOOTSTRAP_COOL_MIN_SHARE,
     PRESETS,
     guard_cool_colors,
     paper_margin_mask,
@@ -107,3 +108,21 @@ def test_palette_drops_tiny_logo_clusters_and_guards_indigo_blue():
     pink = Image.new("RGB", (60, 60), (240, 140, 195))
     out_p, frac_p = guard_cool_colors(pink, palette, lambda im: np.ones((im.height, im.width)))
     assert frac_p == 0.0 and out_p is pink
+
+
+def test_bootstrap_cool_min_share_drops_stray_cyan_and_guard_pulls_all_the_way():
+    # Warm page with a 3 % stray cyan streak (kept on real covers at 0.02, dropped at 0.05 for 0-cover bootstrap).
+    page = _cover()
+    page.paste((140, 225, 225), (0, 0, 20, 30))  # 600 / 20000 = 3 %
+    real_pal = reference_palette([page])
+    boot_pal = reference_palette([page], cool_min_share=BOOTSTRAP_COOL_MIN_SHARE)
+    assert real_pal is not None and boot_pal is not None
+    assert (real_pal[:, 1] < -5).any()
+    assert (boot_pal[:, 1] > -2).all()
+
+    # Strong cyan outlier is pulled all the way to the nearest warm cluster so `_enhance` won't re-amplify cyan.
+    cyan = Image.new("RGB", (60, 60), (120, 220, 230))
+    guarded, _ = guard_cool_colors(cyan, boot_pal, lambda im: np.ones((im.height, im.width)))
+    enhanced = restore_original_detail(Image.new("L", (60, 60), 200), guarded, PRESETS["subtle"])
+    _, cr1 = _ycc(enhanced)
+    assert cr1.mean() > 0
