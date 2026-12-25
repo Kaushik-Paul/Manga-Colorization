@@ -618,6 +618,49 @@ Read the part you need before a quality change or experiment, and add new findin
     short segmented edge strips like `p9`'s left edge); 0 regressions. Still blue on `f97957`:
     `p29`, `p34`, `p38` bottom panel (both `booru_yolo` and AnimeSeg miss those close-up panels,
     and the cover genuinely has blue jeans + blue rattle), plus `p23` top-left magenta pussy.
+- **2026-12-25 live audit (148 pages across 3 archives) & PRs #120–#122 (0 extra GPU/CPU per page):**
+  - Full-page visual audit of post-PR #114–#118 live outputs: `103090` (`f97957`, 40p 1 cover) plus
+    two fresh live reconversions — `c266e1` (66p, 0 covers, 196.5 s GPU; first full end-to-end test
+    of PR #118) and `23a198` (42p, 1 cover, 110.8 s GPU; 322.7 s Hub quota total, 2.99 s/page).
+  - **0-cover end-to-end verification (`c266e1`, 66p, 5 chunks):** PR #118 completely eliminated the
+    old run's rainbow hair chaos (`p25` red, `p30`/`p43` cyan, `p37`/`p38`/`p45` green → steady warm
+    brown across all 66 pages) and fixed white bare skin (`p29`, `p31`).
+  - **Self-inflicted High defect found via `/skin_hint_inputs` (fixed in PR #120):** `_ink_patches`
+    closed screentone dots on bare skin or connected lace bras into massive 3.6–5.8 % neutral-gray
+    blobs (`23a198` p37: 5.77 % grayed her entire bra, chest & genitals; `c266e1` p64: 5.30 % grayed
+    her screentone thigh & the man's leg; `c266e1` p56: 4.09 % grayed her bottom-panel butt), while
+    real pubic hair across all 8 ground-truth pages (`16d182` p12/14/24/38/42/43, `f97957` p24,
+    `23a198` p40) measured only 0.04–0.64 %. Capping patch area at `PUBIC_MAX_AREA = 0.015` (1.5 %
+    of page) and `censor_hair_mask` grow margin at `CENSOR_MAX_GROW = 0.12` of page width preserved
+    100 % of real pubic hair while eliminating all three gray-skin/bra failures in GPU A/B (32.3 s
+    Hub quota across 6 pages).
+  - **Spread-leg pose boxes overlapping censor boxes (fixed in PR #121):** `booru_yolo` emits
+    `split`/`sprd`/`vsplt`/`vsprd` on explicit spread-thigh panels where AnimeSeg misses skin;
+    promoting them into `bare_boxes()` only when they overlap a `pussy`/`penis` censor box
+    (`score >= 0.3`) keeps clothed pages 100 % unchanged and fixed `23a198` p40 (electric sky-blue
+    right thigh → warm peach), warmed `23a198` p37 bottom thighs, and fixed `f97957` p23 top-right
+    blue-gray thigh blotch in GPU A/B.
+  - **Solid-black hair tone ceiling & dark-gray fix window (fixed in PR #122):** on `23a198`,
+    solid-black hair (`tone = 0–6`) clamped `tone_range` IQR to ~3 (`hi = 26`), rejecting glossy
+    screentone close-ups (`p30` at gray 59, `p34` at gray 79), and `fix_region`'s `±50` window only
+    spanned `[0, 53]`, dropping dark-gray shaded strands (`54–100`) on `p34` head 1. Lifting
+    `tone_range`'s ceiling to `DARK_SHADED_TONE = 85` when median `< 40` and giving dark hair
+    (`tone < 110`) `gray <= max(tone, 2 * REGION_TONE)` (`<= 100`, strictly below brown neighbors at
+    110 and eye masks at 125) turned both reddish-brown heads on `23a198` p34 glossy black.
+  - **Live end-to-end verification on `23a198` (job `a86988`, 42 grayscale pages, 159.6 s GPU,
+    179.8 s Hub quota, Space `253037e7`):** verified all 43 pages — `p37` (entire bottom half dead
+    gray → seamless warm peach & matching bra), `p40` (electric sky-blue right thigh → uniform warm
+    peach), `p34` (both huge reddish-brown heads → glossy black), 0 regressions. Remaining minor
+    issues on `23a198`: `p6` blue pubic hair, `p30` profile head still purple-blue (identity gate on
+    42-page pool), old man's hair alternating yellow/white (not on cover).
+  - **Diagnostic notes recorded for later Medium work:**
+    - On `f97957`, AnimeSeg v3 returns 98–100 % background (`0.0 %` skin on `p24/29/32/34/38`,
+      `1.0 %` on `p23`), and `booru_yolo` labels sweat-covered bare breasts `bust` (`p29`, `p34`) or
+      misses them (`p38` bottom panel), while the cover genuinely has blue jeans + light-blue rattle.
+    - `23a198` dark-brown black-bar penises (`p14/26/27/32/40`) are actually drawn in dark gray
+      screentone (`non-ink median 150–180`), not just black-bar blur.
+    - `f97957` p32 missed the pubic-hair hint because `anime_censor_detection` only emitted `penis`
+      boxes (0 `pussy`, 0 `nopan`).
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
