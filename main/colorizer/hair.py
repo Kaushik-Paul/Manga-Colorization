@@ -96,6 +96,12 @@ BLACK_SHARE = 0.7  # ... when this share of a cover head's hair is
 BLACK_PIXELS = 2000  # cover hair a head needs for that
 BLACK_CHROMA = 6.0  # largest chroma taken from black cover hair (a blue sheen reads black, not navy)
 BLACK_SIMILARITY = 0.68  # own CCIP similarity to the cover head a head needs to skip the neighbor vote
+LOCAL_NEIGHBORS = 15  # candidate cross-page neighbors for unassigned or off-range heads
+LOCAL_SIM = 0.78  # minimum CCIP similarity for a same-character local neighbor
+LOCAL_MIN_HEADS = 5  # same-tone cross-page neighbors needed to form a local hair profile
+LOCAL_NEAR = 16.0  # minimum chroma drift from the local profile (clear drift only)
+LOCAL_AGREE = 0.5  # share of those neighbors that must match their own consensus profile
+NEUTRAL_DARK_CHROMA = 8.0  # solid-black hair already this neutral is never pulled toward warmer neighbors
 
 
 def ccip_crop(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -336,13 +342,29 @@ class _Head:
     neighbors: list[int] = field(default_factory=list)
 
 
+def _is_neutral_dark(head: _Head) -> bool:
+    """True for solid-black hair that already reads neutral (chroma <= NEUTRAL_DARK_CHROMA):
+    local consensus must not pull clean black hair toward slightly brown neighbors."""
+    if head.tone is None or head.tone >= DARK_SOLID_TONE:
+        return False
+    used = [b for b in head.bands if b[0] >= BAND_PIXELS]
+    if not used:
+        return True
+    chroma = float(np.average([np.hypot(b[1], b[2]) for b in used], weights=[b[0] for b in used]))
+    return chroma <= NEUTRAL_DARK_CHROMA
+
+
 def plan(
     heads: list[_Head], covers: np.ndarray, black: dict[int, np.ndarray] | None = None
 ) -> tuple[dict[int, list[tuple[Box, int]]], dict[int, np.ndarray]]:
-    """Which heads to fix, by page: (head box, character), and each character's profile.
+    """Which heads to fix, by page: (head box, profile id), and each profile.
     `black`: the cover's hair chroma of black-haired cover characters (`black_hair`); their
     profile is that color, and their heads that clearly look like the cover head are fixed without
-    the neighbor vote (the neighbors drift the same way). Fills in `character` and `neighbors`."""
+    the neighbor vote (the neighbors drift the same way). Unassigned heads (e.g. recurring
+    characters not on any cover, or turned/upside-down heads that miss the cover gate) and heads
+    outside their cover character's hair tone range fall back to a local CCIP consensus profile
+    from their closest same-tone cross-page neighbors (`LOCAL_SIM`, `LOCAL_MIN_HEADS`, `LOCAL_NEAR`).
+    Fills in `character` and `neighbors`."""
     from main.colorizer.clothes import group_covers  # clothes imports this module
 
     black = black or {}
@@ -360,10 +382,9 @@ def plan(
         if any(i in black for i in m)
     }
     features = np.stack([h.feature for h in heads])
+    unit_f = features / np.linalg.norm(features, axis=1, keepdims=True)
     characters, nn, valid = assign(features, [h.page for h in heads], covers)
-    own = np.stack(
-        [((features / np.linalg.norm(features, axis=1, keepdims=True)) @ unit[m].T).max(1) for m in members], 1
-    )
+    own = np.stack([(unit_f @ unit[m].T).max(1) for m in members], 1)
     for i, h in enumerate(heads):
         h.character = int(characters[i])
         h.neighbors = [int(j) for j, v in zip(nn[i], valid[i], strict=True) if v]
@@ -376,16 +397,52 @@ def plan(
             if c in black:
                 profiles[c] = np.tile(black[c], (len(CENTERS), 1)).astype(np.float32)
             ranges[c] = tone_range(tones)
+    pages = np.asarray([h.page for h in heads])
+    pair = unit_f @ unit_f.T
+    pair[pages[:, None] == pages[None, :]] = -np.inf
+    k_local = min(LOCAL_NEIGHBORS, len(heads) - 1)
+    next_pid = len(covers)
     todo: dict[int, list[tuple[Box, int]]] = {}
     for i, h in enumerate(heads):
         c = h.character
-        if c not in profiles or h.tone is None or not ranges[c][0] <= h.tone <= ranges[c][1]:
+        if h.tone is None:
             continue
-        if matches(h.bands, profiles[c]):
+        if c in profiles and ranges[c][0] <= h.tone <= ranges[c][1]:
+            if matches(h.bands, profiles[c]):
+                continue
+            support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
+            if support >= SUPPORT or (c in black and own[i, c] >= BLACK_SIMILARITY):
+                todo.setdefault(h.page, []).append((h.box, c))
             continue
-        support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
-        if support >= SUPPORT or (c in black and own[i, c] >= BLACK_SIMILARITY):
-            todo.setdefault(h.page, []).append((h.box, c))
+        # Heads of a small cover character (< MIN_HEADS) stay untouched; unassigned heads and
+        # heads outside their cover character's tone range check local cross-page CCIP consensus.
+        if c >= 0 and c not in profiles:
+            continue
+        if k_local < LOCAL_MIN_HEADS or _is_neutral_dark(h):
+            continue
+        sims = pair[i]
+        cand = np.argsort(-sims)[:k_local]
+        lo_t, hi_t = tone_range([h.tone])
+        good = [
+            int(j)
+            for j in cand
+            if np.isfinite(sims[j])
+            and sims[j] >= LOCAL_SIM
+            and heads[j].tone is not None
+            and lo_t <= heads[j].tone <= hi_t
+        ]
+        if len(good) < LOCAL_MIN_HEADS:
+            continue
+        local_prof = profile([heads[j].bands for j in good])
+        if (~np.isnan(local_prof[:, 0])).sum() < 2:
+            continue
+        dist = band_distance(h.bands, local_prof)
+        if dist is None or dist < LOCAL_NEAR:
+            continue
+        if float(np.mean([matches(heads[j].bands, local_prof) for j in good])) >= LOCAL_AGREE:
+            profiles[next_pid] = local_prof
+            todo.setdefault(h.page, []).append((h.box, next_pid))
+            next_pid += 1
     return todo, profiles
 
 

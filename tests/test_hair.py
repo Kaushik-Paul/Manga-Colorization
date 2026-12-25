@@ -118,6 +118,35 @@ def test_plan_fixes_drifted_heads_of_a_known_character():
     assert H.plan(few, np.array([[1.0, 0.0]]))[0] == {}  # too few heads for a profile
 
 
+def test_plan_fixes_drifted_unassigned_recurring_character_and_protects_clean_black():
+    rng = np.random.default_rng(7)
+    a, b, c = np.eye(4)[0], np.eye(4)[1], np.eye(4)[2]  # a, b on cover; c is a non-cover recurring character
+    heads = (
+        [_head(i, (-2.0, 1.0), tone=10.0, feature=a) for i in range(16)]
+        + [_head(20 + i, (-10.0, 12.0), tone=130.0, feature=b) for i in range(16)]
+        # Non-cover character c (brown hair, tone 120): 6 brown pages + 1 drifted orange page (page 50)
+        + [_head(40 + i, (-14.0, 22.0), tone=120.0, feature=c) for i in range(6)]
+        + [_head(50, (-34.0, 46.0), tone=120.0, feature=c)]
+    )
+    for h in heads:
+        h.feature = h.feature + 0.01 * rng.standard_normal(4)
+    todo, profiles = H.plan(heads, np.stack([a, b]))
+    assert 50 in todo
+    pid = todo[50][0][1]
+    assert np.allclose(profiles[pid][1], (-14.0, 22.0), atol=1.5)
+    # Clean neutral solid-black hair must not be pulled toward slightly brown local neighbors.
+    d = np.eye(4)[3]
+    clean_black_test = (
+        heads
+        + [_head(60 + i, (-10.0, 20.0), tone=5.0, feature=d) for i in range(6)]
+        + [_head(70, (-1.0, 1.0), tone=5.0, feature=d)]
+    )
+    for h in clean_black_test[-7:]:
+        h.feature = h.feature + 0.01 * rng.standard_normal(4)
+    todo2, _ = H.plan(clean_black_test, np.stack([a, b]))
+    assert 70 not in todo2
+
+
 def test_black_haired_cover_character_overrides_a_drifted_majority():
     rng = np.random.default_rng(2)
     heads = [_head(i, (-6.0, 14.0)) for i in range(16)] + [_head(16 + i, (5.0, 0.0)) for i in range(4)]
