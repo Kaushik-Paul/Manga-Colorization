@@ -1,7 +1,16 @@
 from main import jobs
 from main.jobs import Job, JobOptions
 from main.quota import QuotaSnapshot
-from main.ui.render import JobView, human_bytes, human_duration, job_card, job_list, recent_jobs, status_bar
+from main.ui.render import (
+    JobView,
+    colab_refusal_banner,
+    human_bytes,
+    human_duration,
+    job_card,
+    job_list,
+    recent_jobs,
+    status_bar,
+)
 
 
 def _job(**kw) -> Job:
@@ -85,3 +94,55 @@ def test_job_list_points_to_library_when_older_hidden():
     assert "Library tab" not in job_list([JobView(_job())])
     empty = job_list([], hidden=2)
     assert "Nothing in the last 7 days" in empty and "No archives yet" not in empty
+
+
+def test_colab_refusal_banner_renders_and_escapes():
+    assert colab_refusal_banner(None) == ""
+    assert colab_refusal_banner({}) == ""
+
+    banner = colab_refusal_banner(
+        {
+            "timestamp": "2026-12-25T13:00:00Z",
+            "source": "translator",
+            "status_code": 503,
+            "reason": "HTTP 503 <script>x</script>",
+        },
+        now=1798203900.0,
+    )
+    assert "mc-banner-danger" in banner
+    assert 'data-key="colab-refusal-banner"' in banner
+    assert "Tripped by translator" in banner
+    assert "HTTP 503" in banner
+    assert "2026-12-25 13:00 UTC" in banner
+    assert "https://colab.research.google.com" in banner
+    assert 'data-job-action="colab_reset:-"' in banner
+    assert "Reset Colab Lock" in banner
+    assert "<script>" not in banner and "&lt;script&gt;" in banner
+
+    # Also accepts numeric epoch timestamps
+    banner_num = colab_refusal_banner(
+        {"timestamp": 1798203600.0, "source": "colorizer", "status_code": 403, "reason": "Forbidden"},
+        now=1798203660.0,
+    )
+    assert "2026-12-25 13:00 UTC" in banner_num and "1 min ago" in banner_num
+
+
+def test_job_card_shows_colab_paused_notice_on_queued_and_waiting_only():
+    queued = job_card(JobView(_job(status=jobs.QUEUED), colab_paused=True))
+    assert "Colab paused after refusal — check Colab in browser" in queued
+
+    waiting = job_card(JobView(_job(status=jobs.WAITING_QUOTA, wait_until=2000.0), colab_paused=True), now=1500.0)
+    assert "Colab paused after refusal — check Colab in browser" in waiting
+
+    # Already in job.message -> don't duplicate
+    already = job_card(
+        JobView(
+            _job(status=jobs.WAITING_QUOTA, message="Colab paused after refusal — check Colab in browser"),
+            colab_paused=True,
+        )
+    )
+    assert already.count("Colab paused after refusal") == 1
+
+    # Finished jobs don't get the paused notice
+    done = job_card(JobView(_job(status=jobs.DONE, to_color=5, done_pages=5), colab_paused=True))
+    assert "Colab paused after refusal" not in done
