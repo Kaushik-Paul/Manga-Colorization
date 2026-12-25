@@ -710,6 +710,56 @@ Read the part you need before a quality change or experiment, and add new findin
     - `7382f7` `p81` & `927112` `p13` probed on `/skin_hint_inputs`: `7382f7` `p81` hair is a thin
       rim around a mosaic (`gaps=160 < 190`); `927112` `p13` has dense solid-black hair exceeding
       `PUBIC_MAX_INK` (reads dark reddish-brown, mild).
+- **2026-12-25 third Medium fix run & live retest — PRs #128–#130 (0 extra GPU/CPU per page):**
+  - **Retroactive chunk-0 palette guard on 0-cover archives (PR #128, `main/jobs.py`):**
+    On 0-cover archives, chunk 0 (pages 1–16) ran before the bootstrap palette existed, leaving
+    chunk-0 cyan/blue hair and clothing unguarded (e.g. `c266e1` `p16` bright blue hair, `p15`
+    cyan shorts, `p04/05/09/10` blue/cyan streaks). `Worker._guard_chunk0` now applies
+    `guard_cool_colors` to chunk-0 pages once the bootstrap palette is built (covers 1-chunk,
+    multi-chunk, and resumed jobs, before `HairFixer`), re-encoding only changed pages.
+  - **Bent-over poses (`jacko`/`jackx`) in censor-gated `POSE_BARE` (PR #129,
+    `main/colorizer/skin_hints.py`):**
+    Added `jacko` and `jackx` to `POSE_BARE` (bare only when overlapping a `pussy`/`penis` box
+    `>= 0.3`, so 0 effect on clothed pages) and kept `nipple_f` detections from
+    `anime_censor_detection` (already running per page). Offline probe showed `+12.4 %` clean bare
+    butt flood on `33a855` `p41`, `+1.8 %` on `33a855` `p21`, and `18.6 %` hint on `1c89a4` `p74`.
+  - **`nipple_f` bare-breast confirmation & expansion (PR #130, `main/colorizer/skin_hints.py`):**
+    Promotes `bust` boxes overlapping `nipple_f >= 0.35` to bare and expands standalone `nipple_f`
+    boxes (`>= 0.35`, not overlapping any bare/promoted chest box) by `2×` their side so
+    `gate_mask` and `bare_flood`'s inner 60 % sample the surrounding breast skin.
+    - Clothed controls (`432f8b` p22, `84bfce` p14, `c266e1` p1/p4/p5): `0` `nipple_f` hits, `0.0 %`
+      change. Real bare-breast hits scored `0.48–0.76` (`1c89a4` p58 `+11.8 %`, `927112` p10
+      `+7.7 %`, `927112` p11 `+10.7 %`).
+    - 6-page GPU A/B (`31.4 s` Hub quota): `1c89a4` p58 olive-green breasts & areolas → natural
+      warm peach & rose-pink; `927112` p10 & p11 pale washed breasts → rich, even warm peach; 0
+      regressions.
+  - **Live end-to-end verification on Space `31899ea8` (4 archives, 53 grayscale pages, `271.8 s`
+    Hub quota):**
+    - `c266e1` chunk 0 (16p 0-cover, `73.3 s` GPU): `p16` bright blue hair & blue shirt → clean
+      natural dark hair (`cyan 0.91 % → 0.00 %`, `blue 1.78 % → 0.00 %`); `p15` cyan shorts/bed →
+      warm taupe; `p04` blue `10.30 % → 0.78 %`, `p05` cyan `14.40 % → 3.42 %`, `p09` cyan
+      `24.52 % → 6.83 %`, `p10` cyan `7.40 % → 0.33 %`; 0 regressions across all 16 pages.
+    - `927112` full archive (21 grayscale + 1 cover, `104.7 s` GPU): `p10` and `p11` bare breasts
+      clean warm peach end-to-end; all 21 pages clean peach skin & black hair (`p02` white shirt
+      crisp white; `p03` sheer white top pale cream; `p10` background butt still white; `p13` pubic
+      hair mild dark reddish-brown); 0 regressions.
+    - `33a855` slice (3 covers + 8 gray pages `p5, 13, 21, 26, 31, 33, 38, 41`, `34.4 s` GPU):
+      `p41` bright teal butt/thighs → natural warm peach (minor sage edge at bottom-right); `p21`
+      upper thigh warmed, lower-right butt still white; `p33` right thigh still teal (no bare/pose
+      box); clothed controls `p5, p13` & `p26, 31, 38` 0 regressions.
+    - `0b721a` slice (all 4 original color pages + 8 gray pages `p3, 10, 12, 20, 28, 35, 45, 55`,
+      `37.5 s` GPU; PR #124 recheck): `p12` completely fixed (clean peach skin & brown hair); `p28`
+      still has a pale blue butt/crotch patch (only `bust 0.56`, `skin = 0.0 %`); `p55` guy's hair
+      (not on cover) took the catgirl's cover purple (mild).
+  - **Rejected offline checks (0 GPU):**
+    - Character-masking `reference_palette` (`33a855` `p1/2/45`, `84bfce` `p1`, `432f8b` `p1`,
+      `f97957` `p1`): `anime-seg` includes `33a855`'s blue sofa inside the foreground mask, so the
+      blue sofa cluster `(16.5, −15.3)` stays in the palette, and `anime-seg` returns only `0.3–1.1 %`
+      character mask on close-up `33a855` `p33`/`p41` anyway.
+    - Unbounded `bare_flood` from high-confidence `penis`/`pussy` boxes: leaked onto white
+      backgrounds on `33a855` p21 top-left and `f97957` p32 bottom-left. Not shipped.
+    - `nipple_f` on sketchy `f97957` (`p29`, `p34`, `p38` bottom panel): `censor_detect_v1.0_s`
+      emits no `nipple_f` boxes on those sketchy shaded breasts.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
