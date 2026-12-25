@@ -139,8 +139,9 @@ def colorize_pages(
         t = time.perf_counter()
         hinter = get_skin_hinter()
         skin_color = hinter.skin_color([r for _, r in refs])
+        dark_tones: list[float] = []
         hints = [
-            h if h is not None else hinter.hint(img.convert("RGB"), skin_color)
+            h if h is not None else hinter.hint(img.convert("RGB"), skin_color, dark_tones=dark_tones)
             for h, (_, img) in zip(hints, pages, strict=True)
         ]
         hint_seconds = round(time.perf_counter() - t, 2)
@@ -234,15 +235,17 @@ def skin_hint_inputs(page_files, reference_files, api_key=""):
     color = hinter.skin_color([r for _, r in refs])
     out_dir = Path(tempfile.mkdtemp(prefix="skin_inputs_"))
     files, report = [], {"flat": list(color.flat), "ramp": color.ramp.tolist(), "pages": {}}
+    dark_tones: list[float] = []
     for name, img in pages:
         stem, rgb = Path(name).stem, img.convert("RGB")
-        boxes, labels, dark = hinter.inputs(rgb)
+        page_tones = list(dark_tones)
+        boxes, labels, dark = hinter.inputs(rgb, dark_tones=dark_tones)
         Image.fromarray(labels).save(out_dir / f"{stem}_labels.png")
         Image.fromarray(dark.astype("uint8") * 255).save(out_dir / f"{stem}_dark.png")
         character = (_segmenter().mask(rgb) * 255).round().astype("uint8")
         Image.fromarray(character).save(out_dir / f"{stem}_character.png")
         files += [str(out_dir / f"{stem}_{kind}.png") for kind in ("labels", "dark", "character")]
-        hint = hinter.hint(rgb, color)
+        hint = hinter.hint(rgb, color, dark_tones=page_tones)
         if hint is not None:
             hint.save(out_dir / f"{stem}_hint.png")
             files.append(str(out_dir / f"{stem}_hint.png"))
