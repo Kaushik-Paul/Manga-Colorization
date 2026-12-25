@@ -62,6 +62,20 @@ def test_gate_mask_expands_connected_skin_from_bare_and_high_conf_censor_boxes()
     assert not m_weak.any()
 
 
+def test_bare_boxes_promotes_pose_boxes_only_when_overlapping_censor_box():
+    split = (20, 100, 260, 190, "split", 0.7)
+    pussy_inside = (120, 120, 160, 160, "pussy", 0.4)
+    pussy_far = (0, 0, 15, 15, "pussy", 0.9)
+    pussy_weak = (120, 120, 160, 160, "pussy", 0.25)
+    assert sh.bare_boxes([split]) == []  # clothed page: untouched
+    assert sh.bare_boxes([split, pussy_far]) == []  # non-overlapping: untouched
+    assert sh.bare_boxes([split, pussy_weak]) == []  # weak censor box: untouched
+    assert sh.bare_boxes([split, pussy_inside]) == [split]
+    labels = np.zeros((200, 300), np.uint8)
+    assert sh.missed_bare_boxes([split, pussy_inside], labels) == [split]
+    assert sh.missed_bare_boxes([split], labels) == []
+
+
 def _ycc(hint, xy):
     return hint.convert("RGB").convert("YCbCr").getpixel(xy)
 
