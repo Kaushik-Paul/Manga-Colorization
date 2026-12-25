@@ -49,7 +49,7 @@ from main.colorizer.postprocess import (
     restore_original_detail,
 )
 from main.colorizer.skin_hints import cpu_threads, reuse_labels
-from main.references import color_fraction, is_monochrome_tint, pick_bootstrap_references
+from main.references import color_fraction, filter_reference_pages, pick_bootstrap_references
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
 if TYPE_CHECKING:
@@ -702,10 +702,10 @@ class Worker:
         job = store.update(
             job_id, total_pages=len(pages), color_pages=len(color), to_color=len(gray), chunks_total=len(chunks)
         )
-        ref_color = [i for i in color if not is_monochrome_tint(by_index[i].open())]
+        ref_color = filter_reference_pages([(i, by_index[i].open()) for i in color])
         if len(ref_color) < len(color):
             log.info(
-                "Job %s: skipped %d monochrome-tinted color page(s) as references (%d full-color kept)",
+                "Job %s: skipped %d non-art/tinted color page(s) as references (%d full-color kept)",
                 job_id,
                 len(color) - len(ref_color),
                 len(ref_color),
