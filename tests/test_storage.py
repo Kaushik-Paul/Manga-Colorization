@@ -83,7 +83,9 @@ def test_json_and_prefix_ops(tmp_path):
     storage.write_bytes(layout.chunk("j1", 3), b"zip")
     assert storage.list(layout.chunks("j1")) == ["colorization/jobs/j1/chunks/00003.zip"]
     assert storage.size(layout.chunk("j1", 3)) == 3
-    assert sum(storage.delete_prefix(p) for p in layout.job_prefixes("j1")) == 2
+    assert storage.delete(layout.chunk("j1", 3)) is True
+    assert storage.delete(layout.chunk("j1", 3)) is False
+    assert sum(storage.delete_prefix(p) for p in layout.job_prefixes("j1")) == 1
     assert storage.list("colorization/") == []
 
 

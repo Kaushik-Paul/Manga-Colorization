@@ -290,3 +290,225 @@ def test_remote_scripts_compile_as_valid_python():
     ]
     for src in scripts:
         compile(src, "<remote>", "exec")
+
+
+# ---- Circuit breaker & retry-hardening tests ----
+
+
+class _StubResponse:
+    def __init__(self, status_code: int, text: str = "{}") -> None:
+        self.status_code = status_code
+        self.text = text
+        self.ok = 200 <= status_code < 300
+
+
+class _StubSession:
+    def __init__(self, responses: list[_StubResponse]) -> None:
+        self._responses = list(responses)
+        self.calls: list[tuple[str, str]] = []
+
+    def request(self, method: str, url: str, **kwargs):
+        self.calls.append((method, url))
+        return self._responses.pop(0)
+
+
+@pytest.mark.parametrize("status_code", [503, 403])
+def test_assign_503_and_403_writes_refused_json_at_bucket_root(tmp_path, status_code):
+    storage = LocalStorage(tmp_path / "bucket", prefix="colorization")
+    breaker = colab.ColabRefusalBreaker(storage=storage)
+    api = colab.ColabApi('{"refresh_token":"x"}', breaker=breaker)
+    sess = _StubSession([_StubResponse(status_code, "Service refused")])
+    api._session = sess
+
+    with pytest.raises(colab.ColabRefusedError) as exc_info:
+        api.assign("T4")
+    assert isinstance(exc_info.value, colab.ColabUnavailableError)
+    assert exc_info.value.status_code == status_code
+
+    # Written at bucket root (`colab-pool/refused.json`), NOT under `colorization/`.
+    root_file = tmp_path / "bucket" / "colab-pool" / "refused.json"
+    prefixed_file = tmp_path / "bucket" / "colorization" / "colab-pool" / "refused.json"
+    assert root_file.is_file()
+    assert not prefixed_file.exists()
+
+    payload = json.loads(root_file.read_text())
+    assert payload["source"] == "colorizer"
+    assert payload["status_code"] == status_code
+    assert payload["timestamp"]
+    assert str(status_code) in payload["reason"]
+
+
+@pytest.mark.parametrize(
+    "post_body",
+    [
+        json.dumps({"outcome": 5}),
+        json.dumps({"outcome": "DENYLISTED", "message": "account blocked"}),
+        json.dumps({"unexpected": True}),
+    ],
+)
+def test_assign_outcome_5_denylisted_and_unexpected_trip_breaker(tmp_path, post_body):
+    storage = LocalStorage(tmp_path / "bucket")
+    breaker = colab.ColabRefusalBreaker(storage=storage)
+    api = colab.ColabApi('{"refresh_token":"x"}', breaker=breaker)
+    sess = _StubSession(
+        [
+            _StubResponse(200, colab.XSSI_PREFIX + json.dumps({"token": "xsrf-1"})),
+            _StubResponse(200, colab.XSSI_PREFIX + post_body),
+        ]
+    )
+    api._session = sess
+
+    with pytest.raises(colab.ColabRefusedError):
+        api.assign("T4")
+    payload = colab.check_refusal(storage=storage)
+    assert payload is not None and payload["source"] == "colorizer"
+
+
+def test_refusal_disables_colab_restores_zerogpu_budget_and_blocks_further_assigns(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs.time, "sleep", lambda s: None)
+    monkeypatch.setattr(colab.time, "sleep", lambda s: None)
+    storage = LocalStorage(tmp_path / "bucket", prefix="colorization")
+    breaker = colab.ColabRefusalBreaker(storage=storage)
+    api = colab.ColabApi('{"refresh_token":"x"}', breaker=breaker)
+    sess = _StubSession(
+        [
+            _StubResponse(200, colab.XSSI_PREFIX + json.dumps({"assignments": []})),  # list_assignments
+            _StubResponse(503, "Quota/abuse refusal"),  # single assign() -> trips breaker
+        ]
+    )
+    api._session = sess
+
+    client = colab.ColabGpuClient('{"refresh_token":"x"}', api=api, breaker=breaker)
+    assert client.available() is True
+
+    inner_budget = Budget(storage, limit_seconds=0, per_call_overhead=0)  # ZeroGPU exhausted (waits 86400s)
+    budget = colab.FallbackBudget(inner_budget, client)
+    assert budget.wait_needed(10) == 0.0  # suppressed while Colab available
+
+    primary = FakeGpu()
+    gpu = colab.FallbackGpuClient(primary, inner_budget, client, call_base_seconds=2, call_page_seconds=0)
+    store = JobStore(storage)
+    job = store.create(make_archive(tmp_path / "upload.zip", n_gray=4), NAME, JobOptions())
+    worker = Worker(
+        store, gpu, tmp_path / "work", chunk_size=4, budget=budget, call_base_seconds=2, call_page_seconds=0
+    )
+
+    import sys
+    import types
+
+    fake_gpu_mod = types.ModuleType("main.gpu")
+    fake_gpu_mod.job_params = lambda opts, has_references, has_skin=False: (ColorizeParams(steps=10), ())
+    monkeypatch.setitem(sys.modules, "main.gpu", fake_gpu_mod)
+
+    worker.run_job(job.id)
+    waiting = store.get(job.id)
+    assert waiting.status == jobs.WAITING_QUOTA
+    # Returned to ZeroGPU's real reset wait (~86400s), NOT the 300s Colab retry loop!
+    assert waiting.wait_until is not None and waiting.wait_until - waiting.updated > 3600
+    assert "Colab paused after refusal" in waiting.message
+
+    # Breaker is active: available() is False, FallbackBudget stops suppressing ZeroGPU waits.
+    assert client.available() is False
+    assert budget.wait_needed(10) > 3600
+
+    assign_calls_after_trip = sum(1 for _, url in sess.calls if url.endswith("/assign"))
+    assert assign_calls_after_trip == 1
+
+    # Attempting another run or direct assign while locked makes ZERO further Colab HTTP calls.
+    with pytest.raises(colab.ColabRefusedError):
+        api.assign("T4")
+    with pytest.raises(colab.ColabRefusedError):
+        client._discover_or_assign()
+    assert sum(1 for _, url in sess.calls if url.endswith("/assign")) == 1
+    assert len(sess.calls) == 2  # no extra list_assignments() either
+
+    # Subsequent retries in FallbackGpuClient stay on ZeroGPU (never touch Colab).
+    primary_ok = FakeGpu()
+    gpu_after = colab.FallbackGpuClient(primary_ok, inner_budget, client, call_base_seconds=2, call_page_seconds=0)
+    pages = [Image.new("RGB", (32, 32), (100, 100, 100))]
+    res = gpu_after.colorize(pages, [], [], JobOptions())
+    assert res.gpu_seconds == 3.0 and len(primary_ok.calls) == 1 and len(sess.calls) == 2
+
+    # Clearing the lock re-enables Colab fallback and resumes suppressing ZeroGPU waits.
+    assert breaker.clear() is True
+    assert colab.check_refusal(storage=storage) is None
+    assert client.available() is True
+    assert budget.wait_needed(10) == 0.0
+
+
+def test_assign_rechecks_shared_breaker_written_by_other_space(tmp_path):
+    storage = LocalStorage(tmp_path / "bucket")
+    breaker = colab.ColabRefusalBreaker(storage=storage, cache_seconds=30.0)
+    # Prime negative cache (not refused yet).
+    assert breaker.check() is None
+    # Another Space (Manga-Translator-OCR) writes colab-pool/refused.json out-of-band.
+    colab.write_refusal(503, "Translator hit 503", source="translator", storage=storage)
+
+    api = colab.ColabApi('{"refresh_token":"x"}', breaker=breaker)
+    sess = _StubSession([])
+    api._session = sess
+
+    # assign() MUST force-recheck GCS and refuse without sending any HTTP request!
+    with pytest.raises(colab.ColabRefusedError, match="Translator hit 503"):
+        api.assign("T4")
+    assert sess.calls == []
+    assert breaker.check() is not None
+
+
+def test_http_412_only_rechecks_list_assignments_and_never_assigns_twice(monkeypatch):
+    monkeypatch.setattr(colab.time, "sleep", lambda s: None)
+
+    class Always412EmptyApi(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.list_calls = 0
+
+        def list_assignments(self):
+            self.list_calls += 1
+            return list(self.assignments)
+
+        def assign(self, accelerator="T4"):
+            self.assigned += 1
+            raise colab.TooManyAssignmentsError("HTTP 412")
+
+    api = Always412EmptyApi()
+    client = colab.ColabGpuClient('{"refresh_token":"x"}', api=api)
+    with pytest.raises(colab.ColabUnavailableError, match="412"):
+        client._discover_or_assign()
+
+    # Exactly 1 assign() attempt, 2 list_assignments() calls (initial discovery + single 412 re-check).
+    assert api.assigned == 1
+    assert api.list_calls == 2
+
+
+def test_local_work_dir_refusal_helpers_round_trip(tmp_path):
+    work_dir = tmp_path / "work"
+    assert colab.check_refusal(work_dir=work_dir) is None
+    payload = colab.write_refusal(403, "Forbidden", work_dir=work_dir)
+    assert payload["source"] == "colorizer" and payload["status_code"] == 403
+    assert (work_dir / "colab-pool" / "refused.json").is_file()
+    loaded = colab.check_refusal(work_dir=work_dir)
+    assert loaded == payload
+    assert colab.clear_refusal(work_dir=work_dir) is True
+    assert colab.check_refusal(work_dir=work_dir) is None
+    assert colab.clear_refusal(work_dir=work_dir) is False
+
+
+def test_refusal_cache_avoids_spamming_storage(tmp_path):
+    storage = LocalStorage(tmp_path / "bucket")
+    reads = 0
+    orig_read = storage.read_bytes
+
+    def counting_read(key):
+        nonlocal reads
+        reads += 1
+        return orig_read(key)
+
+    storage.read_bytes = counting_read
+    breaker = colab.ColabRefusalBreaker(storage=storage, cache_seconds=30.0)
+    assert breaker.check() is None
+    assert breaker.check() is None
+    assert breaker.check() is None
+    assert reads == 1
+    assert breaker.check(force=True) is None
+    assert reads == 2
