@@ -88,6 +88,20 @@ def test_profile_takes_the_common_color_and_matches_by_distance():
     assert np.isnan(H.profile(heads[:4])).all()  # too few heads for any band
 
 
+def test_matches_catches_solid_black_band0_drift_without_diluting_lighter_hair():
+    prof = np.array([[0.0, 0.0], [-2.0, 4.0], [-4.0, 6.0], [-6.0, 8.0], [-8.0, 8.0]], np.float32)
+    # 85 % of pixels are band 0 painted bright red, while thin highlights stay near the profile.
+    red_black = [(40000, -11.0, 32.0), (2000, -2.0, 4.0), (1500, -4.0, 6.0), (1500, -6.0, 8.0), (1500, -8.0, 8.0)]
+    assert not H.matches(red_black, prof)
+    assert H.band_distance(red_black, prof) > 30.0
+    # Neutral band-0 ink on a drifted lighter-haired head must not dilute the band 1..4 drift.
+    drifted_light = [(10000, 0.0, 0.0), (500, -30.0, 20.0), (500, -30.0, 20.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    assert not H.matches(drifted_light, prof)
+    # Pure solid-black hair with only band 0 populated still compares against prof[0].
+    only_b0 = [(5000, -1.0, 1.0), (0, 0.0, 0.0), (0, 0.0, 0.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    assert H.matches(only_b0, prof)
+
+
 def _head(page, chroma, tone=10.0, feature=(1.0, 0.0)):
     return H._Head(page, (0, 0, 10, 10, "head", 0.9), np.array(feature), [(1000, *chroma)] * 5, tone)
 
