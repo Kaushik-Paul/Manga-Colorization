@@ -77,6 +77,24 @@ def test_bare_boxes_promotes_pose_boxes_only_when_overlapping_censor_box():
     assert sh.missed_bare_boxes([split, jackx], labels) == []
 
 
+def test_bare_boxes_uses_nipple_f_for_bust_promotion_and_standalone_breasts():
+    bust = (40, 40, 160, 140, "bust", 0.6)
+    nip_in = (80, 80, 100, 100, "nipple_f", 0.5)
+    nip_weak = (80, 80, 100, 100, "nipple_f", 0.25)
+    nip_alone = (220, 100, 240, 120, "nipple_f", 0.6)
+    # Clothed bust without a strong nipple_f stays covered.
+    assert sh.bare_boxes([bust]) == []
+    assert sh.bare_boxes([bust, nip_weak]) == []
+    # Strong nipple_f inside bust promotes bust (and doesn't emit a duplicate expanded nipple box).
+    assert sh.bare_boxes([bust, nip_in]) == [bust]
+    # Standalone strong nipple_f expands by 2x its side (20 px -> pad 40 px) to sample breast skin.
+    assert sh.bare_boxes([nip_alone]) == [(180, 60, 280, 160, "nipple_f", 0.6)]
+    # Promoted bust also overrides COVERED in gate_mask.
+    skin = np.ones((200, 300), bool)
+    m = sh.gate_mask(skin, [bust, nip_in])
+    assert m[90, 100]
+
+
 def _ycc(hint, xy):
     return hint.convert("RGB").convert("YCbCr").getpixel(xy)
 
