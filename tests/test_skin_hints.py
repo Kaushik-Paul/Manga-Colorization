@@ -64,16 +64,17 @@ def test_gate_mask_expands_connected_skin_from_bare_and_high_conf_censor_boxes()
 
 def test_bare_boxes_promotes_pose_boxes_only_when_overlapping_censor_box():
     split = (20, 100, 260, 190, "split", 0.7)
+    jackx = (20, 100, 260, 190, "jackx", 0.4)
     pussy_inside = (120, 120, 160, 160, "pussy", 0.4)
     pussy_far = (0, 0, 15, 15, "pussy", 0.9)
     pussy_weak = (120, 120, 160, 160, "pussy", 0.25)
-    assert sh.bare_boxes([split]) == []  # clothed page: untouched
-    assert sh.bare_boxes([split, pussy_far]) == []  # non-overlapping: untouched
-    assert sh.bare_boxes([split, pussy_weak]) == []  # weak censor box: untouched
-    assert sh.bare_boxes([split, pussy_inside]) == [split]
+    assert sh.bare_boxes([split, jackx]) == []  # clothed page: untouched
+    assert sh.bare_boxes([split, jackx, pussy_far]) == []  # non-overlapping: untouched
+    assert sh.bare_boxes([split, jackx, pussy_weak]) == []  # weak censor box: untouched
+    assert sh.bare_boxes([split, jackx, pussy_inside]) == [split, jackx]
     labels = np.zeros((200, 300), np.uint8)
-    assert sh.missed_bare_boxes([split, pussy_inside], labels) == [split]
-    assert sh.missed_bare_boxes([split], labels) == []
+    assert sh.missed_bare_boxes([split, jackx, pussy_inside], labels) == [split, jackx]
+    assert sh.missed_bare_boxes([split, jackx], labels) == []
 
 
 def _ycc(hint, xy):
@@ -300,7 +301,12 @@ def test_hinter_adds_censor_boxes_and_survives_their_failure():
         censor=[(10, 10, 30, 30, "pussy", 0.4), (5, 5, 9, 9, "penis", 0.9), (1, 1, 4, 4, "nipple_f", 0.9)],
     )
     boxes, _, _ = h.inputs(page)
-    assert boxes == [(0, 0, 200, 300, "boob", 0.9), (10, 10, 30, 30, "pussy", 0.4), (5, 5, 9, 9, "penis", 0.9)]
+    assert boxes == [
+        (0, 0, 200, 300, "boob", 0.9),
+        (10, 10, 30, 30, "pussy", 0.4),
+        (5, 5, 9, 9, "penis", 0.9),
+        (1, 1, 4, 4, "nipple_f", 0.9),
+    ]
     h._censor = None
     h._lock = _Raising()
     assert h.censor_boxes(page) == []
