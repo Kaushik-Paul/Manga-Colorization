@@ -30,13 +30,15 @@ import time
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urljoin, urlparse
 
 import requests
 from PIL import Image
 
-from main.jobs import GpuClient, GpuResult, JobOptions, quota_retry_after
+from main.jobs import GpuClient, GpuResult, JobOptions, QuotaExceeded, quota_retry_after
+from main.storage import Storage
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +50,11 @@ POOL_MARKER = "manga-colab-pool"
 LEASE_TTL_SECONDS = 180
 UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024  # 3 MiB per Jupyter Contents API chunk
 DEFAULT_SPACE_REPO = "kaushikpaul/manga-colorization"
+# Shared circuit breaker at the GCS bucket root (NOT under STORAGE_PREFIX) so both
+# `Manga-Colorization` and `Manga-Translator-OCR` stop calling Colab immediately on refusal.
+REFUSED_KEY = "colab-pool/refused.json"
+REFUSED_CACHE_SECONDS = 30.0
+COLAB_PAUSED_MESSAGE = "Colab paused after refusal — check Colab in browser"
 
 # Packages needed on the Colab VM to run Cobra (`main/colorizer/cobra.py`) in an isolated venv.
 # Matches `requirements.txt` pins without Space-only CPU/GCS/Gradio dependencies.
@@ -80,6 +87,225 @@ class TooManyAssignmentsError(ColabError):
 
 class ColabUnavailableError(ColabError):
     """Colab cannot provide a usable managed GPU right now (manual VM, 412/503, auth)."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class ColabRefusedError(ColabUnavailableError):
+    """Colab refused allocation (503/403/outcome:5/DENYLISTED/unexpected assign failure).
+    Trips the shared `colab-pool/refused.json` circuit breaker until manually cleared."""
+
+
+def _utc_iso(ts: float | None = None) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if ts is None else ts))
+
+
+def _gcs_storage_from_env() -> Storage | None:
+    creds_b64 = os.environ.get("GCP_SERVICE_ACCOUNT_BASE64", "").strip()
+    bucket = os.environ.get("GCP_BUCKET_NAME", "").strip()
+    if not creds_b64 or not bucket:
+        return None
+    from main.storage import GCSStorage
+
+    return GCSStorage(bucket, creds_b64)
+
+
+class ColabRefusalBreaker:
+    """Shared circuit breaker backed by `colab-pool/refused.json` at the GCS bucket root
+    (NOT under `STORAGE_PREFIX`), with a local file fallback in `work_dir` for local/test runs."""
+
+    def __init__(
+        self,
+        storage: Storage | None = None,
+        work_dir: Path | str | None = None,
+        cache_seconds: float = REFUSED_CACHE_SECONDS,
+        use_env_gcs: bool = False,
+    ) -> None:
+        self._storage = storage
+        self._work_dir = Path(work_dir) if work_dir is not None else None
+        self._cache_seconds = max(0.0, cache_seconds)
+        self._use_env_gcs = use_env_gcs
+        self._lock = threading.Lock()
+        self._cache: tuple[float, dict[str, Any] | None] | None = None
+        self._logged_paused = False
+
+    def _backend_storage(self) -> Storage | None:
+        if self._storage is not None:
+            return self._storage
+        if self._use_env_gcs:
+            self._storage = _gcs_storage_from_env()
+            self._use_env_gcs = False
+        return self._storage
+
+    @property
+    def local_path(self) -> Path:
+        base = (
+            self._work_dir
+            if self._work_dir is not None
+            else Path(os.environ.get("WORK_DIR", "/tmp/manga-colorizer"))
+        )
+        return base / REFUSED_KEY
+
+    def _read_raw(self) -> bytes | None:
+        st = self._backend_storage()
+        if st is not None:
+            return st.read_bytes(REFUSED_KEY)
+        p = self.local_path
+        return p.read_bytes() if p.is_file() else None
+
+    def _write_raw(self, data: bytes) -> None:
+        st = self._backend_storage()
+        if st is not None:
+            st.write_bytes(REFUSED_KEY, data, "application/json")
+            return
+        p = self.local_path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(p)
+
+    def _delete_raw(self) -> bool:
+        st = self._backend_storage()
+        if st is not None:
+            return st.delete(REFUSED_KEY)
+        p = self.local_path
+        if p.is_file():
+            p.unlink()
+            return True
+        return False
+
+    def check(self, force: bool = False) -> dict[str, Any] | None:
+        """Return the `colab-pool/refused.json` payload dict if locked, else None."""
+        now = time.monotonic()
+        with self._lock:
+            if not force and self._cache is not None and now - self._cache[0] < self._cache_seconds:
+                return dict(self._cache[1]) if self._cache[1] is not None else None
+        try:
+            raw = self._read_raw()
+        except Exception as exc:
+            log.warning("Could not read %s: %s", REFUSED_KEY, exc)
+            if force:
+                raise ColabUnavailableError(f"Could not verify {REFUSED_KEY}: {exc}") from exc
+            with self._lock:
+                cached = self._cache[1] if self._cache is not None else None
+            return dict(cached) if cached is not None else None
+        if raw is None:
+            payload = None
+        else:
+            try:
+                parsed = json.loads(raw)
+                payload = parsed if isinstance(parsed, dict) else {"reason": str(parsed)}
+            except ValueError:
+                payload = {
+                    "timestamp": "",
+                    "source": "unknown",
+                    "status_code": None,
+                    "reason": "Malformed refused.json",
+                }
+        with self._lock:
+            self._cache = (time.monotonic(), payload)
+            if payload is not None and not self._logged_paused:
+                self._logged_paused = True
+                log.warning(
+                    "Colab fallback paused due to %s (source=%s, status=%s, timestamp=%s, reason=%s)",
+                    REFUSED_KEY,
+                    payload.get("source"),
+                    payload.get("status_code"),
+                    payload.get("timestamp"),
+                    payload.get("reason"),
+                )
+            elif payload is None:
+                self._logged_paused = False
+        return dict(payload) if payload is not None else None
+
+    def write(
+        self,
+        status_code: int | None,
+        reason: str,
+        source: str = PROJECT_NAME,
+        timestamp: str | None = None,
+    ) -> dict[str, Any]:
+        """Write `colab-pool/refused.json` immediately and update cache."""
+        payload: dict[str, Any] = {
+            "timestamp": timestamp or _utc_iso(),
+            "source": source,
+            "status_code": status_code,
+            "reason": str(reason)[:500],
+        }
+        data = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+        try:
+            self._write_raw(data)
+        except Exception as exc:
+            log.error("Failed to persist %s (keeping in-memory lock active): %s", REFUSED_KEY, exc)
+        with self._lock:
+            self._cache = (time.monotonic(), payload)
+            self._logged_paused = True
+        log.error(
+            "Colab circuit breaker tripped — wrote %s (source=%s, status=%s, reason=%s). "
+            "Colab fallback paused until manually cleared after checking %s",
+            REFUSED_KEY,
+            payload["source"],
+            payload["status_code"],
+            payload["reason"],
+            COLAB_DOMAIN,
+        )
+        return dict(payload)
+
+    def clear(self) -> bool:
+        """Delete `colab-pool/refused.json` and clear the in-memory cache."""
+        deleted = self._delete_raw()
+        with self._lock:
+            self._cache = (time.monotonic(), None)
+            self._logged_paused = False
+        log.info("Colab circuit breaker cleared (%s deleted=%s); Colab fallback resumed", REFUSED_KEY, deleted)
+        return deleted
+
+
+def check_refusal(
+    storage: Storage | None = None,
+    work_dir: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """Read `colab-pool/refused.json` from bucket root (or local `work_dir` fallback)."""
+    breaker = ColabRefusalBreaker(
+        storage=storage, work_dir=work_dir, cache_seconds=0.0, use_env_gcs=(storage is None and work_dir is None)
+    )
+    return breaker.check(force=True)
+
+
+def write_refusal(
+    status_code: int | None,
+    reason: str,
+    source: str = PROJECT_NAME,
+    storage: Storage | None = None,
+    work_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Write `colab-pool/refused.json` at bucket root (or local `work_dir` fallback)."""
+    breaker = ColabRefusalBreaker(
+        storage=storage, work_dir=work_dir, cache_seconds=0.0, use_env_gcs=(storage is None and work_dir is None)
+    )
+    return breaker.write(status_code=status_code, reason=reason, source=source)
+
+
+def clear_refusal(
+    storage: Storage | None = None,
+    work_dir: Path | str | None = None,
+) -> bool:
+    """Delete `colab-pool/refused.json` at bucket root (or local `work_dir` fallback)."""
+    breaker = ColabRefusalBreaker(
+        storage=storage, work_dir=work_dir, cache_seconds=0.0, use_env_gcs=(storage is None and work_dir is None)
+    )
+    return breaker.clear()
+
+
+def _assign_refusal_reason(data: dict[str, Any]) -> str | None:
+    outcome = data.get("outcome")
+    if outcome == 5 or str(outcome).upper() == "DENYLISTED":
+        return f"Colab assign refused (outcome={outcome})"
+    if "DENYLISTED" in json.dumps(data).upper():
+        return "Colab assign refused (DENYLISTED)"
+    return None
 
 
 @dataclass(frozen=True)
@@ -116,9 +342,15 @@ def _authorized_session(token_json: str):
 class ColabApi:
     """Minimal client for Google Colab's Tunnel API (list / assign / unassign)."""
 
-    def __init__(self, token_json: str, timeout: float = 60.0) -> None:
+    def __init__(
+        self,
+        token_json: str,
+        timeout: float = 60.0,
+        breaker: ColabRefusalBreaker | None = None,
+    ) -> None:
         self._token_json = token_json
         self._timeout = timeout
+        self._breaker = breaker
         self._session = None
         self._lock = threading.Lock()
 
@@ -155,9 +387,15 @@ class ColabApi:
         if resp.status_code in (401, 403):
             with self._lock:
                 self._session = None
-            raise ColabUnavailableError(f"Colab auth error (HTTP {resp.status_code})")
+            snippet = resp.text[:200].strip()
+            detail = f": {snippet}" if snippet else ""
+            raise ColabUnavailableError(
+                f"Colab auth error (HTTP {resp.status_code}){detail}", status_code=resp.status_code
+            )
         if not resp.ok:
-            raise ColabUnavailableError(f"Colab API HTTP {resp.status_code}: {resp.text[:200]}")
+            raise ColabUnavailableError(
+                f"Colab API HTTP {resp.status_code}: {resp.text[:200]}", status_code=resp.status_code
+            )
         body = _strip_xssi(resp.text).strip()
         return json.loads(body) if body else {}
 
@@ -181,39 +419,76 @@ class ColabApi:
         return out
 
     def assign(self, accelerator: str = "T4") -> ColabAssignment:
+        if self._breaker is not None:
+            existing = self._breaker.check(force=True)
+            if existing is not None:
+                reason = existing.get("reason") or f"{REFUSED_KEY} present"
+                log.warning(
+                    "Skipping Colab assign(): %s is active (source=%s, reason=%s)",
+                    REFUSED_KEY,
+                    existing.get("source"),
+                    reason,
+                )
+                raise ColabRefusedError(
+                    f"{COLAB_PAUSED_MESSAGE} ({reason})",
+                    status_code=existing.get("status_code"),
+                )
         nbh = _uuid_to_nbh(uuid.uuid4())
         params = {"nbh": nbh, "variant": "GPU", "accelerator": accelerator}
-        first = self._request(f"{TUN_ENDPOINT}/assign", method="GET", params=params)
-        if "endpoint" in first and "runtimeProxyInfo" in first:
-            proxy = first["runtimeProxyInfo"]
+        try:
+            first = self._request(f"{TUN_ENDPOINT}/assign", method="GET", params=params)
+            refused = _assign_refusal_reason(first)
+            if refused:
+                raise ColabUnavailableError(refused, status_code=200)
+            if "endpoint" in first and "runtimeProxyInfo" in first:
+                proxy = first["runtimeProxyInfo"]
+                return ColabAssignment(
+                    endpoint=str(first["endpoint"]),
+                    accelerator=accelerator,
+                    variant=1,
+                    url=str(proxy["url"]),
+                    token=str(proxy["token"]),
+                    expires_in=int(proxy.get("tokenExpiresInSeconds", 3600)),
+                )
+            xsrf = first.get("token")
+            if not xsrf:
+                raise ColabUnavailableError(
+                    "Colab assign GET returned neither assignment nor XSRF token",
+                    status_code=200,
+                )
+            posted = self._request(
+                f"{TUN_ENDPOINT}/assign",
+                method="POST",
+                headers={"X-Goog-Colab-Token": xsrf},
+                params=params,
+            )
+            refused = _assign_refusal_reason(posted)
+            if refused:
+                raise ColabUnavailableError(refused, status_code=200)
+            proxy = posted.get("runtimeProxyInfo") or {}
+            if not posted.get("endpoint") or not proxy.get("url") or not proxy.get("token"):
+                raise ColabUnavailableError(
+                    f"Unexpected Colab assign response: {list(posted)}",
+                    status_code=200,
+                )
             return ColabAssignment(
-                endpoint=str(first["endpoint"]),
-                accelerator=accelerator,
-                variant=1,
+                endpoint=str(posted["endpoint"]),
+                accelerator=str(posted.get("accelerator", accelerator)),
+                variant=int(posted.get("variant", 1)),
                 url=str(proxy["url"]),
                 token=str(proxy["token"]),
                 expires_in=int(proxy.get("tokenExpiresInSeconds", 3600)),
             )
-        xsrf = first.get("token")
-        if not xsrf:
-            raise ColabUnavailableError("Colab assign GET returned neither assignment nor XSRF token")
-        posted = self._request(
-            f"{TUN_ENDPOINT}/assign",
-            method="POST",
-            headers={"X-Goog-Colab-Token": xsrf},
-            params=params,
-        )
-        proxy = posted.get("runtimeProxyInfo") or {}
-        if not posted.get("endpoint") or not proxy.get("url") or not proxy.get("token"):
-            raise ColabUnavailableError(f"Unexpected Colab assign response: {list(posted)}")
-        return ColabAssignment(
-            endpoint=str(posted["endpoint"]),
-            accelerator=str(posted.get("accelerator", accelerator)),
-            variant=int(posted.get("variant", 1)),
-            url=str(proxy["url"]),
-            token=str(proxy["token"]),
-            expires_in=int(proxy.get("tokenExpiresInSeconds", 3600)),
-        )
+        except TooManyAssignmentsError:
+            raise
+        except ColabRefusedError:
+            raise
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            reason = str(exc) or type(exc).__name__
+            if self._breaker is not None:
+                self._breaker.write(status_code=status_code, reason=reason, source=PROJECT_NAME)
+            raise ColabRefusedError(reason, status_code=status_code) from exc
 
     def unassign(self, endpoint: str) -> None:
         first = self._request(f"{TUN_ENDPOINT}/unassign/{endpoint}", method="GET")
@@ -991,19 +1266,29 @@ class ColabGpuClient:
         space_id: str | None = None,
         api: ColabApi | None = None,
         jupyter_factory=JupyterClient,
+        breaker: ColabRefusalBreaker | None = None,
     ) -> None:
         self._token_json = token_json.strip()
         self.gpu = gpu
         self.idle_stop_seconds = max(0, idle_stop_seconds)
         self.space_repo = space_repo
         self.space_id = space_id or os.environ.get("SPACE_ID") or DEFAULT_SPACE_REPO
-        self._api = api or (ColabApi(self._token_json) if self._token_json else None)
+        if breaker is None and api is None:
+            breaker = ColabRefusalBreaker(use_env_gcs=True)
+        elif breaker is None and api is not None:
+            breaker = getattr(api, "_breaker", None)
+        self.breaker = breaker
+        self._api = api or (ColabApi(self._token_json, breaker=self.breaker) if self._token_json else None)
         self._jupyter_factory = jupyter_factory
         self._lock = threading.Lock()
         self._idle_timer: threading.Timer | None = None
 
     def available(self) -> bool:
-        return self._api is not None and bool(self._token_json)
+        if self._api is None or not self._token_json:
+            return False
+        if self.breaker is not None and self.breaker.check() is not None:
+            return False
+        return True
 
     def _schedule_idle_reap(self) -> None:
         with self._lock:
@@ -1015,49 +1300,80 @@ class ColabGpuClient:
             t.start()
             self._idle_timer = t
 
+    def _attach_existing(
+        self, assignment: ColabAssignment, allow_stopping: bool = False
+    ) -> tuple[ColabAssignment, JupyterClient, str] | None:
+        jc = self._jupyter_factory(assignment.url, assignment.token)
+        kid = jc.create_kernel()
+        try:
+            info = _parse_last_json(jc.execute(kid, _build_check_managed_code(False, self.space_id)))
+            if not info.get("managed"):
+                time.sleep(10.0)
+                info = _parse_last_json(jc.execute(kid, _build_check_managed_code(False, self.space_id)))
+            if not info.get("managed"):
+                raise ColabUnavailableError("Unmanaged/manual Colab GPU session is active")
+            if info.get("stopping"):
+                if allow_stopping:
+                    jc.delete_kernel(kid)
+                    return None
+                raise ColabUnavailableError("Shared Colab VM is currently stopping")
+            return assignment, jc, kid
+        except Exception:
+            jc.delete_kernel(kid)
+            raise
+
+    def _ensure_not_refused(self, force: bool = True) -> None:
+        if self.breaker is None:
+            return
+        existing = self.breaker.check(force=force)
+        if existing is not None:
+            reason = existing.get("reason") or f"{REFUSED_KEY} present"
+            raise ColabRefusedError(
+                f"{COLAB_PAUSED_MESSAGE} ({reason})",
+                status_code=existing.get("status_code"),
+            )
+
     def _discover_or_assign(self) -> tuple[ColabAssignment, JupyterClient, str]:
-        """Step 1 of the pool contract: find managed GPU VM or assign one (never touch manual VMs)."""
+        """Step 1 of the pool contract: find managed GPU VM or assign at most ONE (never touch manual VMs)."""
         assert self._api is not None
-        for attempt in range(2):
+        self._ensure_not_refused(force=True)
+
+        gpus = [a for a in self._api.list_assignments() if a.variant == 1]
+        if gpus:
+            attached = self._attach_existing(gpus[0], allow_stopping=True)
+            if attached is not None:
+                return attached
+            time.sleep(10.0)
             gpus = [a for a in self._api.list_assignments() if a.variant == 1]
             if gpus:
-                assignment = gpus[0]
-                jc = self._jupyter_factory(assignment.url, assignment.token)
-                kid = jc.create_kernel()
-                try:
-                    info = _parse_last_json(jc.execute(kid, _build_check_managed_code(False, self.space_id)))
-                    if not info.get("managed"):
-                        time.sleep(10.0)
-                        info = _parse_last_json(jc.execute(kid, _build_check_managed_code(False, self.space_id)))
-                    if not info.get("managed"):
-                        raise ColabUnavailableError("Unmanaged/manual Colab GPU session is active")
-                    if info.get("stopping"):
-                        if attempt == 0:
-                            jc.delete_kernel(kid)
-                            time.sleep(10.0)
-                            continue
-                        raise ColabUnavailableError("Shared Colab VM is currently stopping")
-                    return assignment, jc, kid
-                except Exception:
-                    jc.delete_kernel(kid)
-                    raise
-            try:
-                assignment = self._api.assign(self.gpu)
-            except TooManyAssignmentsError as exc:
-                if attempt == 0:
-                    log.info("Colab HTTP 412 race during assign; re-checking active assignments in 5s")
-                    time.sleep(5.0)
-                    continue
-                raise ColabUnavailableError(str(exc)) from exc
-            jc = self._jupyter_factory(assignment.url, assignment.token)
-            kid = jc.create_kernel()
-            try:
-                jc.execute(kid, _build_check_managed_code(True, self.space_id))
-                return assignment, jc, kid
-            except Exception:
-                jc.delete_kernel(kid)
-                raise
-        raise ColabUnavailableError("Could not acquire shared Colab GPU VM")
+                attached = self._attach_existing(gpus[0], allow_stopping=False)
+                assert attached is not None
+                return attached
+
+        # Re-check shared refusal lock immediately before the single allowed assign() call.
+        self._ensure_not_refused(force=True)
+        try:
+            assignment = self._api.assign(self.gpu)
+        except TooManyAssignmentsError as exc:
+            log.info("Colab HTTP 412 race during assign; sleeping 5s and checking list_assignments() once")
+            time.sleep(5.0)
+            gpus = [a for a in self._api.list_assignments() if a.variant == 1]
+            if not gpus:
+                raise ColabUnavailableError(
+                    f"Colab HTTP 412 and no managed GPU VM found on re-check: {exc}"
+                ) from exc
+            attached = self._attach_existing(gpus[0], allow_stopping=False)
+            assert attached is not None
+            return attached
+
+        jc = self._jupyter_factory(assignment.url, assignment.token)
+        kid = jc.create_kernel()
+        try:
+            jc.execute(kid, _build_check_managed_code(True, self.space_id))
+            return assignment, jc, kid
+        except Exception:
+            jc.delete_kernel(kid)
+            raise
 
     def colorize(
         self,
@@ -1068,6 +1384,7 @@ class ColabGpuClient:
         skin: list[Image.Image] = (),
         hints: list[Image.Image | None] | None = None,
     ) -> GpuResult:
+        self._ensure_not_refused(force=False)
         if not self.available():
             raise ColabUnavailableError("COLAB_OAUTH_TOKEN_JSON is not configured")
         from main.gpu import job_params
@@ -1184,9 +1501,34 @@ class FallbackGpuClient:
         self.call_base_seconds = call_base_seconds
         self.call_page_seconds = call_page_seconds
 
-    def _call_colab(self, pages, references, chain, options, skin, hints) -> GpuResult:
+    def _call_colab(
+        self,
+        pages,
+        references,
+        chain,
+        options,
+        skin,
+        hints,
+        *,
+        zerogpu_wait: float | None = None,
+        reserve: bool = True,
+    ) -> GpuResult:
         try:
             return self.colab.colorize(pages, references, chain, options, skin=skin, hints=hints)
+        except ColabRefusedError as exc:
+            est = self.call_base_seconds + len(pages) * self.call_page_seconds
+            wait = self.quota.wait_needed(est)
+            if wait <= 0 and zerogpu_wait:
+                wait = zerogpu_wait
+            if wait <= 0:
+                wait = 3600.0
+            log.warning("Colab refused allocation (%s); returning to ZeroGPU quota wait (%.0fs)", exc, wait)
+            raise QuotaExceeded(
+                f"{COLAB_PAUSED_MESSAGE} ({exc})",
+                retry_after=wait,
+                reserve=reserve,
+                reason=COLAB_PAUSED_MESSAGE,
+            ) from exc
         except ColabUnavailableError as exc:
             # Matches `jobs.quota_retry_after` ("No GPU was available" -> 300s pause, auto-retries).
             raise RuntimeError(f"No GPU was available (Colab fallback: {exc})") from exc
@@ -1201,17 +1543,37 @@ class FallbackGpuClient:
         hints: list[Image.Image | None] | None = None,
     ) -> GpuResult:
         est = self.call_base_seconds + len(pages) * self.call_page_seconds
-        if self.quota.wait_needed(est) > 0 and self.colab.available():
+        wait = self.quota.wait_needed(est)
+        if wait > 0 and self.colab.available():
             log.info("ZeroGPU quota at reserve; routing %d pages to Colab (%s)", len(pages), self.colab.gpu)
-            return self._call_colab(pages, references, chain, options, skin, hints)
+            return self._call_colab(
+                pages, references, chain, options, skin, hints, zerogpu_wait=wait, reserve=True
+            )
         try:
             return self.primary.colorize(pages, references, chain, options, skin=skin, hints=hints)
         except Exception as exc:
-            if quota_retry_after(str(exc)) is not None and self.colab.available():
+            primary_wait = quota_retry_after(str(exc))
+            if primary_wait is not None and self.colab.available():
                 log.info("ZeroGPU quota hit (%s); falling back to Colab (%s)", exc, self.colab.gpu)
                 self.quota.refresh()
-                return self._call_colab(pages, references, chain, options, skin, hints)
+                return self._call_colab(
+                    pages, references, chain, options, skin, hints, zerogpu_wait=primary_wait, reserve=False
+                )
             raise
+
+
+def breaker_from_settings(settings, storage: Storage | None = None) -> ColabRefusalBreaker:
+    """Build a `ColabRefusalBreaker` backed by GCS bucket root when configured, else `work_dir`."""
+    from main.storage import GCSStorage
+
+    if isinstance(storage, GCSStorage):
+        return ColabRefusalBreaker(storage=storage)
+    creds_b64 = getattr(settings, "gcp_credentials_b64", "")
+    bucket = getattr(settings, "gcp_bucket", "")
+    if creds_b64 and bucket:
+        return ColabRefusalBreaker(storage=GCSStorage(bucket, creds_b64))
+    work_dir = getattr(settings, "work_dir", "/tmp/manga-colorizer")
+    return ColabRefusalBreaker(work_dir=work_dir)
 
 
 def wrap_for_fallback(
@@ -1219,6 +1581,8 @@ def wrap_for_fallback(
     quota,
     settings,
     call_page_seconds: float = 3.5,
+    storage: Storage | None = None,
+    breaker: ColabRefusalBreaker | None = None,
 ) -> tuple[GpuClient, Any]:
     """Build `(gpu_client, worker_budget)` when `COLAB_FALLBACK=on`. Falls back cleanly to
     `(primary, quota)` if `COLAB_OAUTH_TOKEN_JSON` is missing or malformed."""
@@ -1231,11 +1595,13 @@ def wrap_for_fallback(
     except ValueError as exc:
         log.warning("COLAB_OAUTH_TOKEN_JSON is not valid JSON (%s); staying ZeroGPU-only", exc)
         return primary, quota
+    active_breaker = breaker or breaker_from_settings(settings, storage=storage)
     colab = ColabGpuClient(
         token_json=token_json,
         gpu=settings.colab_gpu,
         idle_stop_seconds=settings.colab_idle_stop_seconds,
         space_repo=os.environ.get("SPACE_ID") or DEFAULT_SPACE_REPO,
+        breaker=active_breaker,
     )
     log.info(
         "Colab fallback enabled (gpu=%s, idle_stop=%ds); ZeroGPU remains primary",

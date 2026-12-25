@@ -132,10 +132,11 @@ class Job:
 class QuotaExceeded(RuntimeError):
     """`reserve`: our own guard stopped before the quota ran out (vs. ZeroGPU refusing a call)."""
 
-    def __init__(self, message: str, retry_after: float, reserve: bool = False) -> None:
+    def __init__(self, message: str, retry_after: float, reserve: bool = False, reason: str | None = None) -> None:
         super().__init__(message)
         self.retry_after = retry_after
         self.reserve = reserve
+        self.reason = reason
 
 
 @dataclass
@@ -444,6 +445,16 @@ class JobStore:
         self.update(job_id, persist=True, status=QUEUED, message="Queued again", error=None, finished=None)
         self.wakeup.set()
 
+    def resume_waiting_quota(self, message: str = "Resuming") -> int:
+        """Re-queue all jobs waiting on quota (e.g. after clearing a Colab refusal lock)."""
+        with self._lock:
+            ids = [j.id for j in self._jobs.values() if j.status == WAITING_QUOTA]
+        for job_id in ids:
+            self.update(job_id, persist=True, status=QUEUED, wait_until=None, message=message)
+        if ids:
+            self.wakeup.set()
+        return len(ids)
+
     def delete(self, job_id: str) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -652,7 +663,9 @@ class Worker:
         except QuotaExceeded as exc:
             until = time.time() + exc.retry_after
             local = time.strftime("%H:%M UTC", time.gmtime(until))
-            reason = "Kept today's last GPU minutes in reserve" if exc.reserve else "Daily GPU quota used up"
+            reason = exc.reason or (
+                "Kept today's last GPU minutes in reserve" if exc.reserve else "Daily GPU quota used up"
+            )
             self.store.update(
                 job_id,
                 persist=True,
@@ -1065,6 +1078,8 @@ class Worker:
                 result = self.gpu.colorize(
                     rgb_sources, references, chain, job.options, skin=skin, hints=prepared.hints
                 )
+            except QuotaExceeded:
+                raise
             except Exception as exc:  # classify: quota waits, everything else retried
                 wait = quota_retry_after(str(exc))
                 if wait is not None:
