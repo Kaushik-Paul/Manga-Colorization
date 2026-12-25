@@ -75,6 +75,11 @@ pages a day.
    - A change that costs GPU time ships only for a substantial gain.
    - Test on pages that actually look bad (scan colored archives for the worst pages), not on
      pages that are already good.
+10. **Clean up scratch files and test jobs before finishing.** Before ending any task or fix run,
+    delete all scratch files from `output/` (keeping only `output/.gitkeep`) and remove any
+    temporary test jobs from both the live Space (via `/job_action` with the 3-part
+    `delete:<id>:<nonce>` command) and GCS (verify 0 leftover keys). Don't leave downloads,
+    probes, or contact sheets behind for later sessions.
 
 The GitHub repo is `Kaushik-Paul/Manga-Colorization` (private), default branch `master`. The
 project's own code is MIT (`LICENSE`, since 2026-11-28; keeping it MIT is the booru_yolo author's
@@ -252,9 +257,8 @@ uv run python -m main.scripts.prepare_test_set manga_testing/*.zip   # -> manga_
   the pass with stub models). Add or update tests with every behavior change.
 - **Formatting:** `ruff format` isn't applied repo-wide. Don't reformat files you aren't
   changing.
-- **Test data:** the user's archives are in `manga_testing/` (gitignored); keep them. Put
-  scratch output in `output/` (gitignored). Once a fix is merged and its results are recorded,
-  delete its scratch files (downloads, probes, sheets); don't keep them for later work.
+- **Test data:** keep the user's archives in `manga_testing/` (gitignored). Put scratch output
+  in `output/` (gitignored) and delete it when done (see Hard rule 10).
 - **UI work:**
   - Use `ui_dev` and check the page in a browser (Orca's browser, `orca-cli` skill) with
     screenshots.
