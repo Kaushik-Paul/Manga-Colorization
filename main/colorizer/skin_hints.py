@@ -163,6 +163,8 @@ CENSOR_MODEL = "censor_detect_v1.0_s"
 CENSOR_LABEL = "pussy"  # pubic hair searches beside `pussy` boxes only (`censor_hair_mask`)
 CENSOR_LABELS = frozenset({"pussy", "penis"})  # genital boxes (hair, ellipse, pose overlap, skin seed)
 NIPPLE_LABEL = "nipple_f"
+NIPPLE_SCORE = 0.35  # bare-breast confirmation (0 false positives on clothed controls; real hits 0.48-0.76)
+NIPPLE_EXPAND = 2.0  # expand standalone nipple_f boxes by 2x their side so inner 60 % samples breast skin
 CENSOR_ALL = CENSOR_LABELS | frozenset({NIPPLE_LABEL})  # booru_yolo has none of these names
 CENSOR_SCORE = 0.2  # the model's F1 threshold is 0.238; d1d85f p24's hair box scored 0.236
 CENSOR_GROW = 1.5  # search area: the box grown by this share of its long side on every side...
@@ -527,17 +529,33 @@ def erode(mask: np.ndarray, k: int) -> np.ndarray:
     return out
 
 
+def _overlaps(a: Box, b: Box) -> bool:
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+
+
 def bare_boxes(boxes: list[Box]) -> list[Box]:
-    """Bare body-part boxes (`BARE` >= `MIN_SCORE`), plus spread-leg pose boxes (`POSE_BARE` >=
-    `MIN_SCORE`) overlapping a `pussy`/`penis` censor box (>= `CENSOR_POSE_SCORE`)."""
+    """Bare body-part boxes (`BARE` >= `MIN_SCORE`), plus:
+    - pose boxes (`POSE_BARE` >= `MIN_SCORE`) overlapping a `pussy`/`penis` box (>= `CENSOR_POSE_SCORE`),
+    - `bust` boxes (`>= MIN_SCORE`) overlapping a `nipple_f` box (`>= NIPPLE_SCORE`),
+    - standalone `nipple_f` boxes (`>= NIPPLE_SCORE`) not overlapping any bare/promoted chest box,
+      expanded by `NIPPLE_EXPAND` x their side so `bare_flood`'s inner 60 % samples the breast skin."""
     censors = [b for b in boxes if b[4] in CENSOR_LABELS and b[5] >= CENSOR_POSE_SCORE]
+    nipples = [b for b in boxes if b[4] == NIPPLE_LABEL and b[5] >= NIPPLE_SCORE]
     out = [b for b in boxes if b[4] in BARE and b[5] >= MIN_SCORE]
     if censors:
         for b in boxes:
-            if b[4] in POSE_BARE and b[5] >= MIN_SCORE:
-                x1, y1, x2, y2 = b[:4]
-                if any(min(x2, c[2]) > max(x1, c[0]) and min(y2, c[3]) > max(y1, c[1]) for c in censors):
-                    out.append(b)
+            if b[4] in POSE_BARE and b[5] >= MIN_SCORE and any(_overlaps(b, c) for c in censors):
+                out.append(b)
+    if nipples:
+        for b in boxes:
+            if b[4] == "bust" and b[5] >= MIN_SCORE and any(_overlaps(b, n) for n in nipples):
+                out.append(b)
+        chest = [b for b in out if b[4] in ("boob", "sideb", "bust")]
+        for n in nipples:
+            if not any(_overlaps(n, c) for c in chest):
+                x1, y1, x2, y2, _, sc = n
+                pad = int(NIPPLE_EXPAND * max(x2 - x1, y2 - y1))
+                out.append((max(0, x1 - pad), max(0, y1 - pad), x2 + pad, y2 + pad, NIPPLE_LABEL, sc))
     return out
 
 
