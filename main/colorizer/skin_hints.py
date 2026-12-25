@@ -79,10 +79,11 @@ YOLO_REPO = "deepghs/booru_yolo"
 YOLO_REVISION = "0b38996f5c4dd9c391596c5d5579f44b1b8bc083"
 YOLO_MODEL = "yolov8s_aa11"
 BARE = frozenset({"boob", "sideb", "nopan", "ass"})
-# Spread-leg pose classes that can be clothed on normal pages, so they count as bare only when they
-# overlap an explicit `pussy`/`penis` censor box (`CENSOR_POSE_SCORE`): catches white/blue spread
-# thighs AnimeSeg misses (23a198 p37/p40, f97957 p23) with zero effect on clothed pages.
-POSE_BARE = frozenset({"split", "sprd", "vsplt", "vsprd"})
+# Spread-leg and bent-over pose classes that can be clothed on normal pages, so they count as bare
+# only when they overlap an explicit `pussy`/`penis` censor box (`CENSOR_POSE_SCORE`): catches
+# white/blue bare thighs and butts AnimeSeg misses (23a198 p37/p40, f97957 p23, 33a855 p21/p41)
+# with zero effect on clothed pages.
+POSE_BARE = frozenset({"split", "sprd", "vsplt", "vsprd", "jacko", "jackx"})
 CENSOR_POSE_SCORE = 0.3
 COVERED = frozenset({"bust", "shld", "belly", "butt"})
 MIN_SCORE = 0.3  # boxes below this are ignored (lower ones only add noise)
@@ -160,7 +161,9 @@ CENSOR_REPO = "deepghs/anime_censor_detection"
 CENSOR_REVISION = "0cf62fd6b28213b40ae0c0055f92e7ae6a96bdc2"
 CENSOR_MODEL = "censor_detect_v1.0_s"
 CENSOR_LABEL = "pussy"  # pubic hair searches beside `pussy` boxes only (`censor_hair_mask`)
-CENSOR_LABELS = frozenset({"pussy", "penis"})  # booru_yolo has neither name, so they share one list
+CENSOR_LABELS = frozenset({"pussy", "penis"})  # genital boxes (hair, ellipse, pose overlap, skin seed)
+NIPPLE_LABEL = "nipple_f"
+CENSOR_ALL = CENSOR_LABELS | frozenset({NIPPLE_LABEL})  # booru_yolo has none of these names
 CENSOR_SCORE = 0.2  # the model's F1 threshold is 0.238; d1d85f p24's hair box scored 0.236
 CENSOR_GROW = 1.5  # search area: the box grown by this share of its long side on every side...
 CENSOR_MIN_GROW = 0.05  # ...by at least this share of the page width...
@@ -901,7 +904,7 @@ class SkinHinter:
             with self._lock:
                 if self._censor is None:
                     self._censor = BodyPartDetector(CENSOR_REPO, CENSOR_MODEL, CENSOR_REVISION)
-            return [b for b in self._censor.detect_views(page, CENSOR_SCORE) if b[4] in CENSOR_LABELS]
+            return [b for b in self._censor.detect_views(page, CENSOR_SCORE) if b[4] in CENSOR_ALL]
         except Exception as exc:
             log.warning("Censor detection skipped: %s", exc)
             return []
