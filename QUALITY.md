@@ -1011,6 +1011,22 @@ Read the part you need before a quality change or experiment, and add new findin
       ~0.035–0.05 lower raw cosine similarities) makes `hair.py`'s `LOCAL_SIM=0.78` /
       `BLACK_NEIGHBOR_PAIR=0.75` / `BLACK_SIMILARITY=0.68` gates slightly too tight; tracked in
       `FUTURE_FIXES.md` for 0-GPU offline recalibration via `/identity_inputs`.
+    - **Recalibrated (`hair.py` PR #144) & Medium #1 bare-skin promotion (`skin_hints.py` PR #145),
+      live-verified on Space `6d925e01` (`154.9 s` Hub quota total, 0 regressions):**
+      - PR #144 (`TOP_SLACK=0.12`, adaptive `BLACK_SIMILARITY_FLOOR=0.48` via `p95_own - TOP_SLACK`,
+        and `band_distance < LOCAL_NEAR` for local neighbor agreement): full 50p `b630de` live
+        Worker run (temp job `20261226-091700-d63802` deleted via `/job_action`, 0 GCS leftovers;
+        `247.5 s` worker, `130.2 s` GPU function, `138.6 s` Hub quota) fixed `p08` (`p8:4` &
+        `p8:6`), `p27` middle panel, `p42` bottom-left (navy blue → warm brown), and preserved
+        `p44` top warm-brown bob; 0 regressions. Offline `432f8b` clothes replay under `b36-24`
+        also increased fixed pages from 12 → 15 (`[5, 7, 8, 11, 12, 20, 23, 24, 28, 30, 35, 40,
+        43, 48, 61]`).
+      - PR #145 (promote `bust`/`belly`/`butt` overlapping `pussy`/`penis >= 0.2` when AnimeSeg
+        labels `< 5 %` `clothes`): live `/colorize_pages` (`skin_hints=True`, 3 pages, `16.3 s` Hub
+        quota) fixed `039c41` (`33a855`) `p33` (electric-teal bare right thigh → seamless warm
+        peach), `39a28e` (`0b721a`) `p28` (pale-blue bare butt → warm peach), and warmed `a1d89b`
+        (`f97957`) `p24` belly/hips; 0 regressions (`432f8b` clothed-sex controls `p22/23/24/28`:
+        0 hits).
   - **Rejected CPU swaps:**
     - `AnimeSeg v4` (`anime_seg_mask2former_v4.safetensors`, Swin-L): faster on PyTorch CPU
       (9.6 vs 17.0 s/page on 2 vCPU) but worse on grayscale skin (`netorase_p010` 100 % blank
