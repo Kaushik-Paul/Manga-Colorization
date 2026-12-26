@@ -512,3 +512,117 @@ def test_refusal_cache_avoids_spamming_storage(tmp_path):
     assert reads == 1
     assert breaker.check(force=True) is None
     assert reads == 2
+
+
+def test_run_turn_script_enforces_req_id_busy_guard_and_hash_check():
+    turn = colab._build_run_turn_code(
+        "req99", "/content/colorizer/in_req99.zip", "/content/colorizer/out_req99.zip", "sp"
+    )
+    assert 'resp_req99.json' in turn
+    assert 'not busy_file.exists()' in turn
+    assert 'not req_file.exists()' in turn
+    assert 'expected_hash' in turn
+    assert "Path('/content/colorizer/out_req99.zip').is_file()" in turn
+    assert 'resp_{req_id}.json' in colab._REMOTE_WORKER_SCRIPT
+    assert 'WORKER_HASH' in colab._REMOTE_WORKER_SCRIPT
+    assert 'BUSY.unlink(missing_ok=True)' in colab._REMOTE_WORKER_SCRIPT
+    # Keepalive dots before JSON still parse cleanly via _parse_last_json.
+    parsed = colab._parse_last_json('......\n{"backend": "colab", "colab_seconds": 18.2}\n')
+    assert parsed["backend"] == "colab"
+
+
+def test_colab_client_retries_once_on_transport_error_then_succeeds(monkeypatch):
+    import sys
+    import types
+
+    import requests
+
+    monkeypatch.setattr(colab.time, "sleep", lambda s: None)
+    fake_gpu_mod = types.ModuleType("main.gpu")
+    fake_gpu_mod.job_params = lambda opts, has_references, has_skin=False: (ColorizeParams(steps=10), ())
+    monkeypatch.setitem(sys.modules, "main.gpu", fake_gpu_mod)
+
+    class FlakyDownloadJupyter(FakeJupyter):
+        def __init__(self, fail_download: bool) -> None:
+            super().__init__(
+                responses=[
+                    json.dumps({"managed": True, "stopping": False}),
+                    "READY",
+                    "...\n"
+                    + json.dumps(
+                        {"backend": "colab", "colab_seconds": 15.0, "peak_vram_gb": 10.1, "gpu_name": "T4"}
+                    ),
+                ],
+                out_zip=_result_zip(2),
+            )
+            self._fail_download = fail_download
+
+        def download_bytes(self, path):
+            if self._fail_download:
+                raise requests.HTTPError("404 Client Error: Not Found")
+            return super().download_bytes(path)
+
+    attempts = [FlakyDownloadJupyter(fail_download=True), FlakyDownloadJupyter(fail_download=False)]
+    api = FakeApi()
+    client = colab.ColabGpuClient(
+        '{"refresh_token":"x"}',
+        idle_stop_seconds=300,
+        api=api,
+        jupyter_factory=lambda u, t: attempts.pop(0),
+    )
+    monkeypatch.setattr(client, "_schedule_idle_reap", lambda: None)
+
+    pages = [Image.new("RGB", (64, 64), (120, 120, 120)) for _ in range(2)]
+    res = client.colorize(pages, [], [], JobOptions())
+    assert len(res.images) == 2 and attempts == []
+
+
+def test_colab_persistent_transport_error_pauses_in_waiting_quota_not_uncolored_done(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    import requests
+
+    monkeypatch.setattr(jobs.time, "sleep", lambda s: None)
+    monkeypatch.setattr(colab.time, "sleep", lambda s: None)
+    fake_gpu_mod = types.ModuleType("main.gpu")
+    fake_gpu_mod.job_params = lambda opts, has_references, has_skin=False: (ColorizeParams(steps=10), ())
+    monkeypatch.setitem(sys.modules, "main.gpu", fake_gpu_mod)
+
+    class Always404Jupyter(FakeJupyter):
+        def __init__(self) -> None:
+            super().__init__(
+                responses=[
+                    json.dumps({"managed": True, "stopping": False}),
+                    "READY",
+                    json.dumps({"backend": "colab", "colab_seconds": 15.0}),
+                ],
+                out_zip=None,
+            )
+
+        def download_bytes(self, path):
+            raise requests.HTTPError("404 Client Error: Not Found")
+
+    storage = LocalStorage(tmp_path / "bucket")
+    store = JobStore(storage)
+    inner_budget = Budget(storage, limit_seconds=0, per_call_overhead=0)
+    api = FakeApi()
+    colab_client = colab.ColabGpuClient(
+        '{"refresh_token":"x"}',
+        idle_stop_seconds=300,
+        api=api,
+        jupyter_factory=lambda u, t: Always404Jupyter(),
+    )
+    monkeypatch.setattr(colab_client, "_schedule_idle_reap", lambda: None)
+    gpu = colab.FallbackGpuClient(FakeGpu(), inner_budget, colab_client, call_base_seconds=2, call_page_seconds=0)
+    budget = colab.FallbackBudget(inner_budget, colab_client)
+
+    job = store.create(make_archive(tmp_path / "upload.zip", n_gray=4), NAME, JobOptions())
+    worker = Worker(
+        store, gpu, tmp_path / "work", chunk_size=4, budget=budget, call_base_seconds=2, call_page_seconds=0
+    )
+    worker.run_job(job.id)
+    paused = store.get(job.id)
+    assert paused.status == jobs.WAITING_QUOTA
+    assert paused.failed_pages == []
+    assert paused.done_pages == 0
