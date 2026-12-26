@@ -102,6 +102,34 @@ def test_matches_catches_solid_black_band0_drift_without_diluting_lighter_hair()
     assert H.matches(only_b0, prof)
 
 
+def test_partial_streak_catches_localized_sheen_when_band_medians_match():
+    prof = np.array([[0.0, 0.0], [-1.0, 1.0], [-2.0, 2.0], [-2.0, 2.0], [-2.0, 2.0]], np.float32)
+    # 65 % neutral black + 35 % bright purple-blue sheen (Cb=+35, Cr=+12): median stays neutral,
+    # so matches() is True, yet has_partial_streak() catches it.
+    neutral = np.tile([70.0, -1.0, 1.0], (130, 1)).astype(np.float32)
+    purple = np.tile([80.0, 35.0, 12.0], (70, 1)).astype(np.float32)
+    sheen_samples = np.vstack([neutral, purple])
+    clean_samples = np.vstack([np.tile([70.0, -1.0, 1.0], (190, 1)), np.tile([80.0, 35.0, 12.0], (10, 1))]).astype(
+        np.float32
+    )
+    assert H.has_partial_streak(sheen_samples, prof)
+    assert not H.has_partial_streak(clean_samples, prof)
+    assert not H.has_partial_streak(None, prof)
+
+    # End-to-end inside plan(): head with neutral band medians + partial purple sheen is scheduled.
+    rng = np.random.default_rng(13)
+    heads = [_head(i, (-1.0, 1.0)) for i in range(18)]
+    streaked = _head(25, (-1.0, 1.0))
+    streaked.samples = sheen_samples
+    clean = _head(26, (-1.0, 1.0))
+    clean.samples = clean_samples
+    heads += [streaked, clean]
+    for h in heads:
+        h.feature = h.feature + 0.01 * rng.standard_normal(2)
+    todo, _ = H.plan(heads, np.array([[1.0, 0.0], [0.0, 1.0]]))
+    assert 25 in todo and 26 not in todo
+
+
 def _head(page, chroma, tone=10.0, feature=(1.0, 0.0)):
     return H._Head(page, (0, 0, 10, 10, "head", 0.9), np.array(feature), [(1000, *chroma)] * 5, tone)
 
