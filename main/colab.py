@@ -695,9 +695,9 @@ def _decode_ws_msg(raw: str | bytes) -> dict[str, Any] | None:
 # ---- Remote scripts executed on the shared Colab VM ----
 
 # Persistent Cobra worker process launched inside `/content/venvs/colorizer`.
-# Reads one request at a time from `/content/colorizer/rpc/req.json` and writes `resp.json`.
+# Reads one request at a time from `/content/colorizer/rpc/req.json` and writes `resp_<id>.json`.
 _REMOTE_WORKER_SCRIPT = r'''
-import io, json, os, sys, time, traceback, zipfile
+import hashlib, io, json, os, sys, time, traceback, zipfile
 from pathlib import Path
 
 APP_DIR = Path("/content/colorizer/app")
@@ -719,8 +719,12 @@ library = load_library()
 lib_embs = {}
 ref_embs = {}
 
+WORKER_HASH = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
 READY = RPC_DIR / "ready"
-READY.write_text(str(os.getpid()))
+BUSY = RPC_DIR / "busy"
+tmp_ready = READY.with_suffix(".tmp")
+tmp_ready.write_text(f"{os.getpid()}:{WORKER_HASH}")
+os.replace(tmp_ready, READY)
 
 
 def _load_list(zf, prefix, count, ext="jpg"):
@@ -798,18 +802,31 @@ def _handle(req):
 
 
 REQ_FILE = RPC_DIR / "req.json"
-RESP_FILE = RPC_DIR / "resp.json"
 while True:
     if REQ_FILE.exists():
+        req_id = ""
         try:
             req = json.loads(REQ_FILE.read_text())
+            req_id = str(req.get("id") or "")
             REQ_FILE.unlink(missing_ok=True)
+            tmp_busy = BUSY.with_suffix(".tmp")
+            tmp_busy.write_text(req_id or "busy")
+            os.replace(tmp_busy, BUSY)
             resp = _handle(req)
+            resp["id"] = req_id
         except Exception as exc:
-            resp = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "tb": traceback.format_exc()[-1000:]}
-        tmp = RESP_FILE.with_suffix(".tmp")
+            resp = {
+                "id": req_id,
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+                "tb": traceback.format_exc()[-1000:],
+            }
+        finally:
+            BUSY.unlink(missing_ok=True)
+        resp_file = RPC_DIR / (f"resp_{req_id}.json" if req_id else "resp.json")
+        tmp = resp_file.with_suffix(".tmp")
         tmp.write_text(json.dumps(resp))
-        os.replace(tmp, RESP_FILE)
+        os.replace(tmp, resp_file)
     time.sleep(0.1)
 '''
 
@@ -919,7 +936,7 @@ print("\\nREADY", flush=True)
 
 def _build_run_turn_code(req_id: str, in_zip: str, out_zip: str, space_id: str) -> str:
     return f"""
-import fcntl, json, os, signal, subprocess, time
+import fcntl, hashlib, json, os, signal, subprocess, time
 from pathlib import Path
 
 pool = Path("/content/pool")
@@ -928,12 +945,16 @@ leases.mkdir(parents=True, exist_ok=True)
 lease_file = leases / "{PROJECT_NAME}.json"
 state_file = pool / "state.json"
 lock_file = pool / "gpu.lock"
-pid_file = Path("/content/colorizer/worker.pid")
-rpc_dir = Path("/content/colorizer/rpc")
+root_dir = Path("/content/colorizer")
+worker_path = root_dir / "worker.py"
+pid_file = root_dir / "worker.pid"
+rpc_dir = root_dir / "rpc"
 ready_file = rpc_dir / "ready"
+busy_file = rpc_dir / "busy"
 req_file = rpc_dir / "req.json"
-resp_file = rpc_dir / "resp.json"
-log_file = Path("/content/colorizer/worker.log")
+resp_file = rpc_dir / "resp_{req_id}.json"
+log_file = root_dir / "worker.log"
+expected_hash = hashlib.sha256(worker_path.read_bytes()).hexdigest()[:16]
 
 
 def write_json(path, data):
@@ -1030,19 +1051,27 @@ try:
         except Exception:
             pass
 
-    # Ensure persistent Cobra worker subprocess is running
+    # Ensure persistent Cobra worker subprocess is running, up to date, and idle.
+    # If a previous turn aborted mid-batch (`busy` or `req.json` left behind) or `worker.py`
+    # changed after a deploy, restart the worker so responses can never go off-by-one.
     worker_pid = None
-    if pid_file.exists():
+    if pid_file.exists() and ready_file.exists() and not busy_file.exists() and not req_file.exists():
         try:
             p = int(pid_file.read_text().strip())
-            if pid_alive(p) and ready_file.exists():
+            if pid_alive(p) and ready_file.read_text().strip() == f"{{p}}:{{expected_hash}}":
                 worker_pid = p
         except Exception:
             pass
     if worker_pid is None:
         kill_pid_file(pid_file)
         ready_file.unlink(missing_ok=True)
-        resp_file.unlink(missing_ok=True)
+        busy_file.unlink(missing_ok=True)
+        req_file.unlink(missing_ok=True)
+        for stale in rpc_dir.glob("resp*.json"):
+            stale.unlink(missing_ok=True)
+        for stale_out in root_dir.glob("out_*.zip"):
+            if str(stale_out) != {out_zip!r}:
+                stale_out.unlink(missing_ok=True)
         lf_out = open(log_file, "ab")
         proc = subprocess.Popen(
             ["/content/venvs/colorizer/bin/python", "-u", "/content/colorizer/worker.py"],
@@ -1052,34 +1081,57 @@ try:
         )
         pid_file.write_text(str(proc.pid))
         t0 = time.monotonic()
+        last_dot = t0
         while not ready_file.exists():
             refresh_lease()
             if proc.poll() is not None:
                 tail = log_file.read_text(errors="replace")[-800:] if log_file.exists() else ""
                 raise RuntimeError(f"Cobra worker exited during startup ({{proc.returncode}}): {{tail}}")
-            if time.monotonic() - t0 > 480:
+            now = time.monotonic()
+            if now - t0 > 480:
                 kill_pid_file(pid_file)
                 raise RuntimeError("Cobra worker timed out starting up")
+            if now - last_dot >= 15.0:
+                print(".", end="", flush=True)
+                last_dot = now
             time.sleep(1.0)
 
     resp_file.unlink(missing_ok=True)
     write_json(req_file, {{"id": {req_id!r}, "in_zip": {in_zip!r}, "out_zip": {out_zip!r}}})
     t0 = time.monotonic()
-    while not resp_file.exists():
-        refresh_lease()
-        p = int(pid_file.read_text().strip()) if pid_file.exists() else -1
-        if p <= 0 or not pid_alive(p):
-            tail = log_file.read_text(errors="replace")[-800:] if log_file.exists() else ""
-            raise RuntimeError(f"Cobra worker died mid-batch: {{tail}}")
-        if time.monotonic() - t0 > 900:
-            kill_pid_file(pid_file)
-            raise RuntimeError("Cobra worker timed out during batch")
-        time.sleep(0.5)
+    last_dot = t0
+    try:
+        while not resp_file.exists():
+            refresh_lease()
+            p = int(pid_file.read_text().strip()) if pid_file.exists() else -1
+            if p <= 0 or not pid_alive(p):
+                tail = log_file.read_text(errors="replace")[-800:] if log_file.exists() else ""
+                raise RuntimeError(f"Cobra worker died mid-batch: {{tail}}")
+            now = time.monotonic()
+            if now - t0 > 900:
+                kill_pid_file(pid_file)
+                raise RuntimeError("Cobra worker timed out during batch")
+            if now - last_dot >= 15.0:
+                print(".", end="", flush=True)
+                last_dot = now
+            time.sleep(0.5)
+    except BaseException:
+        kill_pid_file(pid_file)
+        ready_file.unlink(missing_ok=True)
+        busy_file.unlink(missing_ok=True)
+        req_file.unlink(missing_ok=True)
+        raise
 
     resp = json.loads(resp_file.read_text())
     resp_file.unlink(missing_ok=True)
+    if str(resp.get("id") or "") != {req_id!r}:
+        kill_pid_file(pid_file)
+        ready_file.unlink(missing_ok=True)
+        raise RuntimeError(f"Colab RPC id mismatch: expected {req_id!r}, got {{resp.get('id')!r}}")
     if not resp.get("ok"):
         raise RuntimeError(resp.get("error", "Colab worker batch error"))
+    if not Path({out_zip!r}).is_file():
+        raise RuntimeError(f"Colab worker returned ok but output zip missing: {out_zip!r}")
 
     # Handoff: if another project has a live lease, kill our worker so 100 % of T4 VRAM is freed.
     others = prune_other_leases()
@@ -1091,7 +1143,7 @@ try:
         "last_used_at": time.time(),
         "stopping": False,
     }})
-    print(json.dumps(resp["report"]))
+    print("\\n" + json.dumps(resp["report"]), flush=True)
 finally:
     lease_file.unlink(missing_ok=True)
     try:
@@ -1375,6 +1427,43 @@ class ColabGpuClient:
             jc.delete_kernel(kid)
             raise
 
+    def _colorize_once(self, in_bytes: bytes, n_pages: int) -> GpuResult:
+        req_id = uuid.uuid4().hex[:10]
+        in_rel = f"content/colorizer/in_{req_id}.zip"
+        out_rel = f"content/colorizer/out_{req_id}.zip"
+
+        assignment, jc, kid = self._discover_or_assign()
+        try:
+            jc.execute(kid, _build_bootstrap_code(self.space_repo, self.space_id), timeout=600.0)
+            jc.upload_bytes(in_rel, in_bytes)
+            stdout = jc.execute(
+                kid,
+                _build_run_turn_code(req_id, f"/{in_rel}", f"/{out_rel}", self.space_id),
+                timeout=1200.0,
+            )
+            _parse_last_json(stdout)  # validates turn completed cleanly
+            out_bytes = jc.download_bytes(out_rel)
+            images, report = unpack_result_zip(out_bytes, n_pages)
+            log.info(
+                "Colab (%s) colored %d pages in %.1fs (peak %.1f GB VRAM)",
+                report.get("gpu_name", assignment.accelerator),
+                n_pages,
+                report.get("colab_seconds", 0.0),
+                report.get("peak_vram_gb", 0.0),
+            )
+            # gpu_seconds=0.0 so ZeroGPU's HubQuota._spent is never charged for Colab calls.
+            return GpuResult(images=images, gpu_seconds=0.0, report=report)
+        except ColabError as exc:
+            if "POOL_STOPPING" in str(exc):
+                raise ColabUnavailableError("Shared Colab VM is stopping; retrying shortly") from exc
+            raise
+        finally:
+            jc.delete_file(f"content/pool/leases/{PROJECT_NAME}.json")
+            jc.delete_file(in_rel)
+            jc.delete_file(out_rel)
+            jc.delete_kernel(kid)
+            self._schedule_idle_reap()
+
     def colorize(
         self,
         pages: list[Image.Image],
@@ -1391,41 +1480,22 @@ class ColabGpuClient:
 
         params, library_sets = job_params(options, has_references=bool(references), has_skin=bool(skin))
         in_bytes = pack_batch_zip(list(pages), list(references), list(chain), list(skin), hints, params, library_sets)
-        req_id = uuid.uuid4().hex[:10]
-        in_rel = f"content/colorizer/in_{req_id}.zip"
-        out_rel = f"content/colorizer/out_{req_id}.zip"
 
-        assignment, jc, kid = self._discover_or_assign()
-        try:
-            jc.execute(kid, _build_bootstrap_code(self.space_repo, self.space_id), timeout=600.0)
-            jc.upload_bytes(in_rel, in_bytes)
-            stdout = jc.execute(
-                kid,
-                _build_run_turn_code(req_id, f"/{in_rel}", f"/{out_rel}", self.space_id),
-                timeout=1200.0,
-            )
-            _parse_last_json(stdout)  # validates turn completed cleanly
-            out_bytes = jc.download_bytes(out_rel)
-            images, report = unpack_result_zip(out_bytes, len(pages))
-            log.info(
-                "Colab (%s) colored %d pages in %.1fs (peak %.1f GB VRAM)",
-                report.get("gpu_name", assignment.accelerator),
-                len(pages),
-                report.get("colab_seconds", 0.0),
-                report.get("peak_vram_gb", 0.0),
-            )
-            # gpu_seconds=0.0 so ZeroGPU's HubQuota._spent is never charged for Colab calls.
-            return GpuResult(images=images, gpu_seconds=0.0, report=report)
-        except ColabError as exc:
-            if "POOL_STOPPING" in str(exc):
-                raise ColabUnavailableError("Shared Colab VM is stopping; retrying shortly") from exc
-            raise
-        finally:
-            jc.delete_file(f"content/pool/leases/{PROJECT_NAME}.json")
-            jc.delete_file(in_rel)
-            jc.delete_file(out_rel)
-            jc.delete_kernel(kid)
-            self._schedule_idle_reap()
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                return self._colorize_once(in_bytes, len(pages))
+            except ColabUnavailableError:
+                raise
+            except (ColabError, requests.RequestException, zipfile.BadZipFile) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    log.warning("Colab batch failed (attempt 1, retrying once): %s", exc)
+                    time.sleep(5.0)
+                    continue
+        # Convert persistent Colab transport/worker errors into ColabUnavailableError so the
+        # worker pauses in WAITING_QUOTA instead of saving uncolored pages and marking DONE.
+        raise ColabUnavailableError(f"Colab batch failed after retry: {last_exc}") from last_exc
 
     def _idle_reap(self) -> None:
         """Stop the managed Colab VM if no project has a live lease and idle timeout elapsed."""
