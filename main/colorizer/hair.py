@@ -71,7 +71,7 @@ SEG_SKIN_FACE = (1, 2)
 NEIGHBORS = 10  # similar heads on other pages that vote on a head's identity
 SELF_WEIGHT = 0.2  # identity = 0.2 * own cover similarity + 0.8 * neighbors' (20 rounds)
 MARGIN = 0.02  # best cover character must beat the second by this
-TOP_SLACK = 0.1  # ... and be within this of that character's 95th percentile
+TOP_SLACK = 0.12  # ... and be within this of that character's 95th percentile (calibrated for b36-24)
 MIN_HEADS = 15  # a character needs this many assigned heads for a profile
 EDGES = (0, 60, 120, 170, 210, 256)  # page gray bands
 CENTERS = np.array([30, 90, 145, 190, 233], np.float32)
@@ -98,10 +98,13 @@ BLACK_LUMA = 60  # cover hair darker than this counts as black ...
 BLACK_SHARE = 0.7  # ... when this share of a cover head's hair is
 BLACK_PIXELS = 2000  # cover hair a head needs for that
 BLACK_CHROMA = 6.0  # largest chroma taken from black cover hair (a blue sheen reads black, not navy)
-BLACK_SIMILARITY = 0.68  # own CCIP similarity to the cover head a head needs to skip the neighbor vote
+BLACK_SIMILARITY = 0.68  # own CCIP similarity cap to skip the neighbor vote
+# Stylized full-color covers have a larger color-to-gray gap on b36-24 (e.g. 355eed p95=0.59 vs
+# non-cover heads <= 0.38); adapt per character down to this floor via p95_own - TOP_SLACK.
+BLACK_SIMILARITY_FLOOR = 0.48
 # When a black-haired cover character drifts on most pages, a borderline head (0.62-0.679, e.g.
 # b630de/3f419e p8, p27, p30) has drifted neighbors so color support fails, even when its neighbors
-# are confirmed same-character heads (own >= BLACK_SIMILARITY) at high cross-page CCIP similarity.
+# are confirmed same-character heads (own >= black_sim) at high cross-page CCIP similarity.
 BLACK_NEIGHBOR_SIMILARITY = 0.62
 BLACK_NEIGHBOR_PAIR = 0.75
 BLACK_NEIGHBOR_MIN = 5
@@ -427,7 +430,7 @@ def plan(
     for i, h in enumerate(heads):
         h.character = int(characters[i])
         h.neighbors = [int(j) for j, v in zip(nn[i], valid[i], strict=True) if v]
-    profiles, ranges = {}, {}
+    profiles, ranges, black_gates = {}, {}, {}
     for c in range(len(covers)):
         mine = [h for h in heads if h.character == c]
         tones = [h.tone for h in mine if h.tone is not None]
@@ -435,6 +438,11 @@ def plan(
             profiles[c] = profile([h.bands for h in mine])
             if c in black:
                 profiles[c] = np.tile(black[c], (len(CENTERS), 1)).astype(np.float32)
+                c_idx = [i for i, h in enumerate(heads) if h.character == c]
+                p95_own = float(np.percentile(own[c_idx, c], 95))
+                hi_sim = max(BLACK_SIMILARITY_FLOOR, min(BLACK_SIMILARITY, p95_own - TOP_SLACK))
+                lo_sim = min(BLACK_NEIGHBOR_SIMILARITY, hi_sim - (BLACK_SIMILARITY - BLACK_NEIGHBOR_SIMILARITY))
+                black_gates[c] = (hi_sim, lo_sim)
             ranges[c] = tone_range(tones)
     pages = np.asarray([h.page for h in heads])
     pair = unit_f @ unit_f.T
@@ -452,12 +460,13 @@ def plan(
             support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
             black_ok = False
             if c in black:
-                if own[i, c] >= BLACK_SIMILARITY:
+                hi_sim, lo_sim = black_gates[c]
+                if own[i, c] >= hi_sim:
                     black_ok = True
-                elif own[i, c] >= BLACK_NEIGHBOR_SIMILARITY and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
+                elif own[i, c] >= lo_sim and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
                     hi_strong = sum(
                         heads[j].character == c
-                        and own[j, c] >= BLACK_SIMILARITY
+                        and own[j, c] >= hi_sim
                         and heads[j].tone is not None
                         and ranges[c][0] <= heads[j].tone <= ranges[c][1]
                         and pair[i, j] >= BLACK_NEIGHBOR_PAIR
@@ -492,7 +501,10 @@ def plan(
         dist = band_distance(h.bands, local_prof)
         if dist is None or dist < LOCAL_NEAR:
             continue
-        if float(np.mean([matches(heads[j].bands, local_prof) for j in good])) >= LOCAL_AGREE:
+        agree = float(
+            np.mean([(d := band_distance(heads[j].bands, local_prof)) is not None and d < LOCAL_NEAR for j in good])
+        )
+        if agree >= LOCAL_AGREE:
             profiles[next_pid] = local_prof
             todo.setdefault(h.page, []).append((h.box, next_pid))
             next_pid += 1
