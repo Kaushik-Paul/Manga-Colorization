@@ -19,7 +19,38 @@ def color_fraction(img: Image.Image) -> float:
 
 
 def is_color_page(img: Image.Image, threshold: float = 0.02) -> bool:
-    return color_fraction(img) >= threshold
+    return color_fraction(img) >= threshold and not is_spot_color_manga(img)
+
+
+PARTIAL_COLOR_MID_SHARE = 0.20  # page must have at least this share of midtone art (excludes white-paper banners)
+PARTIAL_COLOR_THRESHOLD = 0.60  # real full-color covers measure 0.00-0.42; partial-color B&W pages 0.76-0.80
+
+
+def grayscale_midtone_fraction(img: Image.Image) -> float:
+    """Share of midtone pixels (45 <= Y <= 238) that are pure grayscale (chroma < 5.0).
+    Returns 0.0 when midtones cover less than `PARTIAL_COLOR_MID_SHARE` of the page."""
+    thumb = img.convert("RGB")
+    thumb.thumbnail((THUMB, THUMB))
+    ycc = np.asarray(thumb.convert("YCbCr"), dtype=np.float32)
+    y, cb, cr = ycc[..., 0], ycc[..., 1] - 128.0, ycc[..., 2] - 128.0
+    mid = (y >= 45.0) & (y <= 238.0)
+    if float(mid.mean()) < PARTIAL_COLOR_MID_SHARE:
+        return 0.0
+    return float((np.hypot(cb[mid], cr[mid]) < 5.0).mean())
+
+
+def is_partial_color(img: Image.Image) -> bool:
+    """True for mostly-grayscale manga pages with only spot color (a single colored character
+    cutout like 23725f p2, or colored speech bubbles like 39a28e p59/p60). Excluding them from
+    series references prevents their grayscale 3x3 tiles from making Cobra output grayscale."""
+    return grayscale_midtone_fraction(img) >= PARTIAL_COLOR_THRESHOLD
+
+
+def is_spot_color_manga(img: Image.Image) -> bool:
+    """True for B&W manga story pages whose only color is flat neon speech bubbles or SFX
+    (39a28e p59/p60: gray_mid 0.76-0.79, natural skin <= 0.017). Unlike artist-colored character
+    cutouts (23725f p2: natural skin 0.107), these pages should be colorized instead of skipped."""
+    return is_partial_color(img) and natural_skin_fraction(img) < 0.03
 
 
 def is_monochrome_tint(img: Image.Image) -> bool:
@@ -86,13 +117,19 @@ def is_graphic_banner(img: Image.Image) -> bool:
 def filter_reference_pages(pages: list[tuple[int, Image.Image]]) -> list[int]:
     """Return indices of colored pages suitable as series references.
 
-    Always drops single-ink monochrome tints (`is_monochrome_tint`) and neon white-paper credits or
-    colored-bubble banners (`is_graphic_banner`). When at least one remaining page has natural warm
-    skin tones (`natural_skin_fraction >= NATURAL_SKIN_THRESHOLD`), drops skinless pages too
-    (purple/pink duotone inner flaps and TOCs like 82684a p3/p5/p208, lavender storyboard previews
-    like 437b02 p69, colored-bubble B&W pages like 0b721a p61, empty back covers like 3f419e p50)
-    while keeping lone night-lit covers (Gitei) when no other color page passes."""
-    kept = [(i, img) for i, img in pages if not is_monochrome_tint(img) and not is_graphic_banner(img)]
+    Always drops single-ink monochrome tints (`is_monochrome_tint`), neon white-paper credits or
+    colored-bubble banners (`is_graphic_banner`), and partial-color mostly-grayscale manga pages
+    (`is_partial_color`, whose grayscale 3x3 tiles poison Cobra into outputting grayscale). When at
+    least one remaining page has natural warm skin tones (`natural_skin_fraction >=
+    NATURAL_SKIN_THRESHOLD`), drops skinless pages too (purple/pink duotone inner flaps and TOCs
+    like 82684a p3/p5/p208, lavender storyboard previews like 437b02 p69, colored-bubble B&W pages
+    like 0b721a p61, empty back covers like 3f419e p50) while keeping lone night-lit covers (Gitei)
+    when no other color page passes."""
+    kept = [
+        (i, img)
+        for i, img in pages
+        if not is_monochrome_tint(img) and not is_graphic_banner(img) and not is_partial_color(img)
+    ]
     if not kept:
         return []
     with_skin = [i for i, img in kept if natural_skin_fraction(img) >= NATURAL_SKIN_THRESHOLD]
