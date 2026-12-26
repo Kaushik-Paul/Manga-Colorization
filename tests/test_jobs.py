@@ -155,17 +155,48 @@ def _chunk_zip(worker, job):
     return buf.getvalue()
 
 
-def test_transient_errors_retry_then_keep_pages(env):
+def test_transient_errors_retry_then_stop_job_and_pause_queue(env):
     storage, store, tmp = env
     job = store.create(make_archive(tmp / "upload.zip", n_gray=2), NAME, JobOptions())
     run_all(store, FakeGpu(fail_times=2), tmp)
     assert store.get(job.id).status == jobs.DONE
     assert store.get(job.id).failed_pages == []
 
-    job2 = store.create(make_archive(tmp / "upload2.zip", n_gray=2), "b.zip", JobOptions())
-    run_all(store, FakeGpu(fail_times=5), tmp)
-    done = store.get(job2.id)
-    assert done.status == jobs.DONE and len(done.failed_pages) == 2  # kept uncolored, never dropped
+    # Chunk 0 succeeds (4 pages checkpointed), chunk 1 fails all 3 retries: stops job without
+    # storing an uncolored archive, preserves chunk 0, and pauses queued jobs behind it.
+    class FailSecondChunkGpu(FakeGpu):
+        def __init__(self) -> None:
+            super().__init__()
+            self.succeeded = 0
+
+        def colorize(self, pages, references, chain, options, skin=(), hints=None):
+            if self.succeeded >= 1:
+                raise RuntimeError("backend broke")
+            res = super().colorize(pages, references, chain, options, skin=skin, hints=hints)
+            self.succeeded += 1
+            return res
+
+    job2 = store.create(make_archive(tmp / "upload2.zip", n_gray=6), "b.zip", JobOptions())
+    job3 = store.create(make_archive(tmp / "upload3.zip", n_gray=2), "c.zip", JobOptions())
+    gpu_broken = FailSecondChunkGpu()
+    run_all(store, gpu_broken, tmp)
+
+    stopped = store.get(job2.id)
+    assert stopped.status == jobs.FAILED
+    assert stopped.done_pages == 4  # chunk 0 kept, chunk 1 NOT saved uncolored
+    assert stopped.failed_pages == []
+    assert "backend broke" in (stopped.error or "")
+    assert storage.read_bytes(store.layout.colored(job2.id, "b.zip")) is None
+    assert store.get(job3.id).status == jobs.CANCELLED  # queued job paused instead of cascade-failing
+
+    # After fixing the issue, Resume picks up right from chunk 1 and finishes with all pages colored.
+    gpu_fixed = FakeGpu()
+    store.retry(job2.id)
+    store.retry(job3.id)
+    run_all(store, gpu_fixed, tmp)
+    assert store.get(job2.id).status == jobs.DONE
+    assert store.get(job3.id).status == jobs.DONE
+    assert [c["pages"] for c in gpu_fixed.calls] == [2, 2]  # only remaining chunk of job2 + job3
 
 
 def test_quota_error_waits(env):

@@ -140,6 +140,11 @@ class QuotaExceeded(RuntimeError):
         self.reason = reason
 
 
+class GpuCallError(RuntimeError):
+    """Raised when a GPU batch fails all retries; stops the job and pauses queued jobs instead
+    of saving uncolored pages into checkpoints or marking an uncolored archive done."""
+
+
 @dataclass
 class GpuResult:
     images: list[Image.Image]  # raw model output per page, in input order
@@ -456,6 +461,14 @@ class JobStore:
             self.wakeup.set()
         return len(ids)
 
+    def pause_queued(self, message: str) -> int:
+        """Pause all queued jobs so the worker stops after a GPU call error until checked."""
+        with self._lock:
+            ids = [j.id for j in self._jobs.values() if j.status == QUEUED]
+        for job_id in ids:
+            self.update(job_id, persist=True, status=CANCELLED, wait_until=None, message=message)
+        return len(ids)
+
     def delete(self, job_id: str) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -674,6 +687,21 @@ class Worker:
                 wait_until=until,
                 message=f"{reason}; continues automatically at {local}",
             )
+        except GpuCallError as exc:
+            log.error("Job %s stopped after GPU call error: %s", job_id, exc)
+            self.store.update(
+                job_id,
+                persist=True,
+                status=FAILED,
+                error=str(exc)[:500],
+                message="Stopped after GPU error (see details); Resume continues from the last finished pages",
+                finished=time.time(),
+            )
+            paused = self.store.pause_queued(
+                "Paused after a GPU error on another archive; Resume once checked"
+            )
+            if paused:
+                log.warning("Paused %d queued job(s) after GPU call error on %s", paused, job_id)
         except (ArchiveError, ValueError) as exc:
             self.store.update(
                 job_id, persist=True, status=FAILED, error=str(exc), message=str(exc), finished=time.time()
@@ -1099,8 +1127,11 @@ class Worker:
                 time.sleep(5 * (attempt + 1))
                 continue
             return result.images, result.gpu_seconds, []
-        log.error("Job %s: giving up on pages %s: %s", job.id, [e.name for e in prepared.entries], last_error)
-        return None, 0.0, [e.name for e in prepared.entries]
+        names = [e.name for e in prepared.entries]
+        log.error("Job %s: stopping after 3 failed GPU attempts on pages %s: %s", job.id, names, last_error)
+        raise GpuCallError(
+            f"GPU call failed after 3 attempts on {names[0]}..{names[-1]}: {last_error}"
+        ) from last_error
 
     def _finish_chunk(
         self,
