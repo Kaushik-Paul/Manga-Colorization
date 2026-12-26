@@ -810,6 +810,68 @@ Read the part you need before a quality change or experiment, and add new findin
     - Outside-box `penis` `_ink_patches` for male pubic hair (`0be05c` p18/20/21/28, `f97957`
       p23/24/32/38): visual inspection showed false hits on shirt flies (`0be05c` p20), panel
       borders (`0be05c` p21), and SFX text (`f97957` p32). Not shipped.
+- **2026-12-26 17-archive fresh-conversion audit (`c944b443`, 1,390 pages) & fifth fix run — PRs
+  #138–#140 (0 extra GPU/CPU per page):**
+  - Audited all 17 fresh conversions run on Space `c944b443` (`a9a0ea`, `ca9729`, `23725f`,
+    `0a4d38`, `a1d89b`, `a50b88`, `39a28e`, `11f033`, `0b64cd`, `fb5af9`, `8652bc`, `1dede9`,
+    `039c41`, `b630de`, `355eed`, `27a600`, `95fb8f`), confirming PRs #134–#136 live (`95fb8f`
+    p15/p18/p30 dark-skinned men clean brown; `fb5af9` p16/29/49/51/56/64 clean; `8652bc` p162
+    zero magenta bleed; `a9a0ea` & `ca9729` brand-new uploads very clean) and uncovering one
+    **High** bug (`23725f` p2 grayscale reference-tile poisoning) plus one skipped-page **Medium**
+    bug (`39a28e` p59–p60) and two fixable **Medium** hair bugs (`b630de` p8/p27/p30 & `355eed`
+    p30 nape sheen).
+  - **Partial-color reference filter & spot-color B&W story pages (PR #138, `main/references.py`,
+    `main/jobs.py`):**
+    - Across all 23 audited archives (17 fresh + 6 local), all 38 real full-color covers measured
+      `grayscale_midtone_fraction <= 0.42` (`0.00–0.42`), while partial-color / spot-color B&W
+      manga pages measured `0.76–0.80` (`23725f` p2 `0.80`, `39a28e` p59 `0.76`, p60 `0.79`).
+    - `23725f` p2 (B&W page with one colored heroine cutout, `cf=0.065, ns=0.107, gray_mid=0.80`)
+      passed `filter_reference_pages` and injected 8/9 grayscale `reference_tiles` (`cf=0.000` on
+      3 tiles), making Cobra output grayscale on `p3/5/7/9/12/14/17/30/41`. `filter_reference_pages`
+      now drops `is_partial_color` (`gray_mid >= 0.60` with `mid_share >= 0.20`) while keeping
+      artist-colored cutouts untouched in the output archive.
+    - `39a28e` p59 & p60 (`gray_mid=0.76–0.79, ns=0.003–0.017`) are B&W story pages whose only
+      color is neon speech bubbles; `is_color_page` now returns `False` for `is_spot_color_manga`
+      (`is_partial_color` and `natural_skin_fraction < 0.03`) so they are colorized instead of
+      copied B&W. Monochrome inner covers (`gray_mid <= 0.08`), duotone flaps (`<= 0.02`), and
+      white-paper credits banners (`mid_share < 0.20`) stay untouched.
+  - **Confirmed-neighbor identity support for borderline black-cover hair (PR #139,
+    `main/colorizer/hair.py`):**
+    When a black-haired cover character drifts red on most pages, borderline heads (`own =
+    0.645–0.675`, e.g. `b630de` p8:4, p8:6, p18:1, p27:0, p30:0) missed `BLACK_SIMILARITY=0.68`
+    and failed color `support` because their neighbors also drifted. Added confirmed-neighbor
+    identity support (`own >= 0.62`, `>= 5` neighbors with `>= 50 %` confirmed `character == c`,
+    `own >= 0.68`, in `tone_range`, and cross-page CCIP `>= 0.75`). Offline across all 354 heads
+    of `b630de` + `355eed`: 5/5 drifted wife heads fixed (`p8:4, p8:6, p18:1, p27:0, p30:0`), 0
+    false positives (second wife's brown bob untouched).
+  - **Partial-streak hair drift detection (PR #140, `main/colorizer/hair.py`):**
+    `band_chroma` medians hide bright streaks covering `< 50 %` of a gray band (`355eed` p30:3
+    top-right purple-blue nape sheen: `band_distance=9.8 <= 10`, yet `38.3 %` of hair pixels sit
+    `>= 22` away from the black profile; all 353 other heads across `b630de` + `355eed` measure
+    `<= 11.3 %`). Added deterministic `<=256`-pixel `hair_samples` and `has_partial_streak`
+    (`STREAK_DIST=22.0`, `STREAK_SHARE=0.20`). Offline across 354 heads: 1/1 hit (`355eed` p30:3),
+    0 false positives.
+  - **Live end-to-end Worker verification on Space `747752c4` (4 slices, 50 grayscale pages,
+    `174.6 s` Hub quota total, all 4 temp jobs deleted via `/job_action`, 0 GCS leftovers):**
+    - `23725f` slice (`p1, 2, 3, 5, 7, 9, 12, 14, 17, 30, 48, 49`, `25.9 s` GPU): `p2` kept
+      byte-for-byte; `p7, p12, p14` (previously dead grayscale) and `p17, p30` now richly colored
+      matching the cover's burgundy hair & pink cardigan; 0 regressions.
+    - `39a28e` slice (`p1, 59, 60, 81`, `8.5 s` GPU): `to_color=2`, both `p59` & `p60` fully
+      colored matching cover purple-brown hair & crimson eyes; 0 regressions.
+    - `b630de` slice (21 gray + 3 color, `59.7 s` GPU): `p8` middle-right & bottom-right and `p27`
+      middle panel bright ginger-red hair → clean dark cover black live (`p30:0` at `own=0.645`
+      needs the full 47p neighbor pool where it gets 8/10 confirmed neighbors vs fewer in the 21p
+      slice); second wife's brown bob on `p8` preserved.
+    - `355eed` slice (19 gray + 1 cover, `54.1 s` GPU): `p30` top-right electric purple-blue nape
+      sheen → clean glossy black live; `p23, p34, p41` 0 regressions.
+  - **Offline visual/probe checks recorded (0 GPU):**
+    - `/skin_hint_inputs` on 14 failing pages confirmed `a50b88` (`db9102`) p9 (white panties) &
+      p26 right panel (white buttoned blouse) and `0b64cd` p57 bottom-right (skirt) are clothed,
+      not missed bare skin; `8652bc` (`82684a`) p95/p96 lavender hair is light-tone flashback art
+      consistent across both pages.
+    - Rejected offline: relaxing `fallback_mask` outside bare boxes when `anime-seg` misses
+      (`char < 0.15`) and panel-bounded `bare_flood` from censor boxes leaked onto gray walls,
+      hair, and speech bubbles (`a1d89b` p24/p32/p38, `039c41` p21/p33). Not shipped.
 - **Hair drift (2026-11-28):** found by scanning all 691 pages of the 11 colored archives (AnimeSeg
   hair next to a face, two-tone or off-cover chroma; CPU scratch Spaces). Real cases: Gitei fb6c94
   (the woman's dark bob gets blond streaks on p9, 31, 34, 48, 65, 69; the blond man's hair turns
