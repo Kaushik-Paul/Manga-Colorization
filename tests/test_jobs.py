@@ -882,6 +882,61 @@ def test_filter_reference_pages_drops_duotone_and_banners_but_keeps_lone_night_c
     assert filter_reference_pages([(0, night_cover)]) == [0]
 
 
+def test_partial_color_cutout_excluded_from_refs_and_spot_color_bubbles_colorized(env):
+    from main.references import filter_reference_pages, is_color_page, is_partial_color, is_spot_color_manga
+
+    # Full-color cover with natural skin
+    cover = Image.new("RGB", (120, 160), (240, 190, 165))
+    cover.paste((40, 60, 140), (0, 100, 120, 160))
+
+    # Mostly-grayscale manga page with one colored character cutout (like 23725f p2):
+    # stays untouched in output (artist-colored cutout) but excluded from series references.
+    partial_cutout = Image.new("RGB", (120, 160), (150, 150, 150))
+    partial_cutout.paste((240, 190, 165), (90, 20, 118, 120))  # ~15 % peach skin cutout
+
+    # B&W manga page with only neon purple speech bubbles (like 39a28e p59/p60):
+    # colorized as a grayscale story page instead of skipped.
+    spot_bubbles = Image.new("RGB", (120, 160), (145, 145, 145))
+    spot_bubbles.paste((175, 45, 220), (10, 15, 45, 55))  # neon purple bubble (~7 % of page)
+
+    assert not is_partial_color(cover)
+    assert is_partial_color(partial_cutout)
+    assert not is_spot_color_manga(partial_cutout)
+    assert is_color_page(partial_cutout)
+    assert filter_reference_pages([(0, cover), (1, partial_cutout)]) == [0]
+    assert filter_reference_pages([(0, partial_cutout)]) == []
+
+    assert is_partial_color(spot_bubbles)
+    assert is_spot_color_manga(spot_bubbles)
+    assert not is_color_page(spot_bubbles)
+
+    storage, store, tmp = env
+    buf_cov, buf_part, buf_spot = io.BytesIO(), io.BytesIO(), io.BytesIO()
+    cover.save(buf_cov, "PNG")
+    partial_cutout.save(buf_part, "PNG")
+    spot_bubbles.save(buf_spot, "PNG")
+    archive = tmp / "partial.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("1.png", buf_cov.getvalue())
+        zf.writestr("2.png", buf_part.getvalue())
+        zf.writestr("3.png", buf_spot.getvalue())
+
+    job = store.create(archive, "partial.zip", JobOptions())
+    gpu = FakeGpu()
+    run_all(store, gpu, tmp)
+    done = store.get(job.id)
+    assert done.status == jobs.DONE
+    assert done.color_pages == 2  # cover + artist-colored cutout
+    assert done.to_color == 1  # spot-bubble B&W story page IS colorized
+    assert gpu.calls[0]["refs"] == 1  # partial_cutout excluded from Cobra references
+
+    out = tmp / "out_partial.zip"
+    storage.download_file(f"colorization/colored/{job.id}/partial.zip", out)
+    with zipfile.ZipFile(out) as zf:
+        assert zf.read("2.png") == buf_part.getvalue()  # artist cutout kept byte-for-byte
+        assert "3.jpg" in zf.namelist()  # spot-bubble page was colorized & encoded
+
+
 def test_zero_cover_archive_bootstraps_chunk0_references_and_hair_fix(env):
     from main.references import pick_bootstrap_references
 

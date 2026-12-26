@@ -51,7 +51,7 @@ from main.colorizer.postprocess import (
     restore_original_detail,
 )
 from main.colorizer.skin_hints import cpu_threads, reuse_labels
-from main.references import color_fraction, filter_reference_pages, pick_bootstrap_references
+from main.references import filter_reference_pages, is_color_page, pick_bootstrap_references
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
 if TYPE_CHECKING:
@@ -706,8 +706,7 @@ class Worker:
         pages = read_pages(source)
         by_index = {p.index: p for p in pages}
         taken = {p.name for p in pages}
-        fractions = {p.index: color_fraction(p.open()) for p in pages}
-        color = [i for i, f in fractions.items() if f >= COLOR_PAGE_THRESHOLD]
+        color = [p.index for p in pages if is_color_page(p.open(), COLOR_PAGE_THRESHOLD)]
         gray = [i for i in by_index if i not in set(color)]
         if not gray:
             raise ValueError("Every page is already in color; nothing to colorize.")
