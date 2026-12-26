@@ -86,6 +86,12 @@ BARE = frozenset({"boob", "sideb", "nopan", "ass"})
 POSE_BARE = frozenset({"split", "sprd", "vsplt", "vsprd", "jacko", "jackx"})
 CENSOR_POSE_SCORE = 0.3
 COVERED = frozenset({"bust", "shld", "belly", "butt"})
+# Close-up bare thighs/butts/bellies (`039c41` p33, `39a28e` p28, `a1d89b` p24) are sometimes
+# labeled `bust`/`belly`/`butt` by booru_yolo while overlapping an explicit `pussy`/`penis` box;
+# promote them to bare only when AnimeSeg labels < `CENSOR_COVERED_MAX_CLOTHES` of the box clothes.
+CENSOR_COVERED_PROMOTE = frozenset({"bust", "belly", "butt"})
+SEG_CLOTHES = 10
+CENSOR_COVERED_MAX_CLOTHES = 0.05
 MIN_SCORE = 0.3  # boxes below this are ignored (lower ones only add noise)
 NMS_IOU = 0.7  # imgutils' default for booru_yolo
 VIEW_SHARE = 0.6  # the two extra views: this share of the long side, at each end
@@ -534,13 +540,16 @@ def _overlaps(a: Box, b: Box) -> bool:
     return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
 
 
-def bare_boxes(boxes: list[Box]) -> list[Box]:
+def bare_boxes(boxes: list[Box], labels: np.ndarray | None = None) -> list[Box]:
     """Bare body-part boxes (`BARE` >= `MIN_SCORE`), plus:
     - pose boxes (`POSE_BARE` >= `MIN_SCORE`) overlapping a `pussy`/`penis` box (>= `CENSOR_POSE_SCORE`),
     - `bust` boxes (`>= MIN_SCORE`) overlapping a `nipple_f` box (`>= NIPPLE_SCORE`),
     - standalone `nipple_f` boxes (`>= NIPPLE_SCORE`) not overlapping any bare/promoted chest box,
-      expanded by `NIPPLE_EXPAND` x their side so `bare_flood`'s inner 60 % samples the breast skin."""
+      expanded by `NIPPLE_EXPAND` x their side so `bare_flood`'s inner 60 % samples the breast skin,
+    - `bust`/`belly`/`butt` boxes (`>= MIN_SCORE`) overlapping a `pussy`/`penis` box (`>= CENSOR_SCORE`)
+      when `labels` is given and AnimeSeg labels `< CENSOR_COVERED_MAX_CLOTHES` of the box clothes."""
     censors = [b for b in boxes if b[4] in CENSOR_LABELS and b[5] >= CENSOR_POSE_SCORE]
+    censors_any = [b for b in boxes if b[4] in CENSOR_LABELS and b[5] >= CENSOR_SCORE]
     nipples = [b for b in boxes if b[4] == NIPPLE_LABEL and b[5] >= NIPPLE_SCORE]
     out = [b for b in boxes if b[4] in BARE and b[5] >= MIN_SCORE]
     if censors:
@@ -557,10 +566,19 @@ def bare_boxes(boxes: list[Box]) -> list[Box]:
                 x1, y1, x2, y2, _, sc = n
                 pad = int(NIPPLE_EXPAND * max(x2 - x1, y2 - y1))
                 out.append((max(0, x1 - pad), max(0, y1 - pad), x2 + pad, y2 + pad, NIPPLE_LABEL, sc))
+    if labels is not None and censors_any:
+        h, w = labels.shape
+        for b in boxes:
+            if b[4] in CENSOR_COVERED_PROMOTE and b[5] >= MIN_SCORE and b not in out:
+                if any(_overlaps(b, c) for c in censors_any):
+                    x1, y1, x2, y2 = max(0, int(b[0])), max(0, int(b[1])), min(w, int(b[2])), min(h, int(b[3]))
+                    inside = labels[y1:y2, x1:x2]
+                    if inside.size and float((inside == SEG_CLOTHES).mean()) < CENSOR_COVERED_MAX_CLOTHES:
+                        out.append(b)
     return out
 
 
-def gate_mask(skin: np.ndarray, boxes: list[Box]) -> np.ndarray:
+def gate_mask(skin: np.ndarray, boxes: list[Box], labels: np.ndarray | None = None) -> np.ndarray:
     """Eroded AnimeSeg skin inside bare boxes, plus any connected component of `(skin & ~covered)`
     touching a bare box or a high-confidence censor box (`CENSOR_SKIN_SEED_SCORE`, padded slightly
     so a thin outline next to a penis/pussy doesn't sever a naked limb). Covered boxes always
@@ -571,7 +589,7 @@ def gate_mask(skin: np.ndarray, boxes: list[Box]) -> np.ndarray:
     h, w = skin.shape
     k = max(3, int(w * 0.012)) | 1
     bare = np.zeros((h, w), bool)
-    for x1, y1, x2, y2, _, _ in bare_boxes(boxes):
+    for x1, y1, x2, y2, _, _ in bare_boxes(boxes, labels):
         bare[max(0, y1) : y2, max(0, x1) : x2] = True
     covered = box_mask(boxes, COVERED, (h, w)) & ~bare
     cens = np.zeros((h, w), bool)
@@ -698,9 +716,9 @@ def censor_skin_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> 
 
 
 def missed_bare_boxes(boxes: list[Box], labels: np.ndarray) -> list[Box]:
-    """Bare boxes (including censor-overlapping pose boxes) holding less than `FALLBACK_SKIN` AnimeSeg skin."""
+    """Bare boxes (incl. censor-overlapping pose/unclothed boxes) holding < `FALLBACK_SKIN` AnimeSeg skin."""
     out = []
-    for b in bare_boxes(boxes):
+    for b in bare_boxes(boxes, labels):
         x1, y1, x2, y2 = (max(0, int(v)) for v in b[:4])
         inside = labels[y1:y2, x1:x2]
         if inside.size and (inside == SEG_SKIN).mean() < FALLBACK_SKIN:
@@ -1062,11 +1080,11 @@ def hint_mask(
     """(hinted pixels, pixels that take the flat chroma, (hinted, dark skin, tagged dark body) page
     shares) from `SkinHinter.inputs`. Pure, so hints can be rebuilt offline from saved inputs."""
     body = np.zeros(labels.shape, bool)
-    has_seed = bool(bare_boxes(boxes)) or any(
+    has_seed = bool(bare_boxes(boxes, labels)) or any(
         b[4] in CENSOR_LABELS and b[5] >= CENSOR_SKIN_SEED_SCORE for b in boxes
     )
     if has_seed:
-        body = gate_mask(labels == SEG_SKIN, boxes)
+        body = gate_mask(labels == SEG_SKIN, boxes, labels)
     luma = blurred_luma(page, max(1.0, page.width / 400))
     dark = dark_skin(labels, luma)
     warm = (body | lit_face(labels, luma)) & ~dark

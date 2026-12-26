@@ -95,6 +95,22 @@ def test_bare_boxes_uses_nipple_f_for_bust_promotion_and_standalone_breasts():
     assert m[90, 100]
 
 
+def test_bare_boxes_promotes_censor_overlapping_covered_box_only_when_unclothed():
+    belly = (40, 40, 160, 160, "belly", 0.5)
+    shld = (40, 40, 160, 160, "shld", 0.6)
+    pussy = (90, 110, 130, 150, "pussy", 0.23)
+    blank = np.zeros((200, 300), np.uint8)
+    clothed = np.zeros((200, 300), np.uint8)
+    clothed[40:160, 40:160] = sh.SEG_CLOTHES
+    # No labels or clothed labels or shld: never promoted.
+    assert sh.bare_boxes([belly, pussy]) == []
+    assert sh.bare_boxes([belly, pussy], clothed) == []
+    assert sh.bare_boxes([shld, pussy], blank) == []
+    # Unclothed belly/bust/butt overlapping pussy/penis promotes cleanly and enters missed_bare_boxes.
+    assert sh.bare_boxes([belly, pussy], blank) == [belly]
+    assert sh.missed_bare_boxes([belly, pussy], blank) == [belly]
+
+
 def _ycc(hint, xy):
     return hint.convert("RGB").convert("YCbCr").getpixel(xy)
 
