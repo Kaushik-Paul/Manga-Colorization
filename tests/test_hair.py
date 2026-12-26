@@ -163,6 +163,24 @@ def test_black_haired_cover_character_overrides_a_drifted_majority():
     assert 0 not in todo and 1 in todo
 
 
+def test_black_haired_cover_borderline_head_uses_confirmed_neighbor_support():
+    # Borderline own similarity (0.65 < 0.68) whose neighbors are confirmed cover heads (>= 0.68)
+    # at high cross-page CCIP similarity (>= 0.75) gets fixed even when all neighbors also drifted.
+    # Use a 3D feature space: cover at (1, 0, 0), confirmed heads around (0.85, 0.52, 0),
+    # borderline head at (0.65, 0.76, 0) -> own=0.65, sim to confirmed heads ~ 0.948 >= 0.75.
+    rng = np.random.default_rng(11)
+    confirmed_dir = np.array([0.85, 0.52, 0.0], np.float32)
+    border_dir = np.array([0.65, 0.76, 0.0], np.float32)
+    distant_dir = np.array([0.65, 0.0, 0.76], np.float32)  # same own=0.65, but sim to confirmed ~ 0.55 < 0.75
+    heads = [_head(i, (-6.0, 22.0), feature=confirmed_dir + 0.01 * rng.standard_normal(3)) for i in range(16)]
+    heads.append(_head(20, (-6.0, 28.0), feature=border_dir))
+    heads.append(_head(21, (-6.0, 28.0), feature=distant_dir))
+    covers = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], np.float32)
+    todo, _ = H.plan(heads, covers, {0: np.array([2.0, 0.0], np.float32)})
+    assert 20 in todo  # confirmed-neighbor support catches borderline head (like b630de p8/p27/p30)
+    assert 21 not in todo  # unrelated character with low similarity to confirmed heads stays untouched
+
+
 def test_cover_heads_of_one_character_are_merged():
     rng = np.random.default_rng(3)
     heads = [_head(i, (-6.0, 14.0)) for i in range(16)] + [_head(16 + i, (5.0, 0.0)) for i in range(4)]

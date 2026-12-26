@@ -96,6 +96,13 @@ BLACK_SHARE = 0.7  # ... when this share of a cover head's hair is
 BLACK_PIXELS = 2000  # cover hair a head needs for that
 BLACK_CHROMA = 6.0  # largest chroma taken from black cover hair (a blue sheen reads black, not navy)
 BLACK_SIMILARITY = 0.68  # own CCIP similarity to the cover head a head needs to skip the neighbor vote
+# When a black-haired cover character drifts on most pages, a borderline head (0.62-0.679, e.g.
+# b630de/3f419e p8, p27, p30) has drifted neighbors so color support fails, even when its neighbors
+# are confirmed same-character heads (own >= BLACK_SIMILARITY) at high cross-page CCIP similarity.
+BLACK_NEIGHBOR_SIMILARITY = 0.62
+BLACK_NEIGHBOR_PAIR = 0.75
+BLACK_NEIGHBOR_MIN = 5
+BLACK_NEIGHBOR_SHARE = 0.5
 LOCAL_NEIGHBORS = 15  # candidate cross-page neighbors for unassigned or off-range heads
 LOCAL_SIM = 0.78  # minimum CCIP similarity for a same-character local neighbor
 LOCAL_MIN_HEADS = 5  # same-tone cross-page neighbors needed to form a local hair profile
@@ -411,7 +418,21 @@ def plan(
             if matches(h.bands, profiles[c]):
                 continue
             support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
-            if support >= SUPPORT or (c in black and own[i, c] >= BLACK_SIMILARITY):
+            black_ok = False
+            if c in black:
+                if own[i, c] >= BLACK_SIMILARITY:
+                    black_ok = True
+                elif own[i, c] >= BLACK_NEIGHBOR_SIMILARITY and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
+                    hi_strong = sum(
+                        heads[j].character == c
+                        and own[j, c] >= BLACK_SIMILARITY
+                        and heads[j].tone is not None
+                        and ranges[c][0] <= heads[j].tone <= ranges[c][1]
+                        and pair[i, j] >= BLACK_NEIGHBOR_PAIR
+                        for j in h.neighbors
+                    )
+                    black_ok = hi_strong >= BLACK_NEIGHBOR_SHARE * len(h.neighbors)
+            if support >= SUPPORT or black_ok:
                 todo.setdefault(h.page, []).append((h.box, c))
             continue
         # Heads of a small cover character (< MIN_HEADS) stay untouched; unassigned heads and
