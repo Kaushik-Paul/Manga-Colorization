@@ -79,6 +79,9 @@ BAND_PIXELS = 200  # hair pixels a band needs in one head to count
 BAND_HEADS = 5  # heads a band needs for the profile
 BAND0_SHARE = 0.3  # check band 0 (< 60 gray) separately when it holds at least this share of the hair
 NEAR = 10.0  # mean chroma distance to the profile that counts as "already right"
+STREAK_SAMPLES = 256  # deterministic pixel sample per head to catch partial streaks (< 50 % of a band)
+STREAK_DIST = 22.0  # per-pixel chroma distance from profile that counts as a drifted streak
+STREAK_SHARE = 0.20  # share of sampled hair pixels above STREAK_DIST (355eed p30:3 = 38 %; clean <= 11 %)
 SUPPORT = 0.25  # share of a head's neighbors that must match the profile
 MIN_HAIR = 300  # hair pixels a head needs
 TONE_RANGE = 25  # half-width of a character's hair tone range, at least (else 1.5 IQR)
@@ -287,6 +290,34 @@ def matches(bands: list[tuple[int, float, float]], prof: np.ndarray) -> bool:
     return d is not None and d <= NEAR
 
 
+def hair_samples(
+    ycc: np.ndarray, gray: np.ndarray, region: np.ndarray, limit: int = STREAK_SAMPLES
+) -> np.ndarray | None:
+    """Deterministic stride sample of `(gray, Cb - 128, Cr - 128)` inside `region` (None if
+    smaller than `MIN_HAIR`), used by `has_partial_streak` without keeping full masks in RAM."""
+    ys, xs = np.nonzero(region)
+    if len(ys) < MIN_HAIR:
+        return None
+    stride = max(1, len(ys) // limit)
+    ys, xs = ys[::stride][:limit], xs[::stride][:limit]
+    return np.stack([gray[ys, xs], ycc[ys, xs, 1] - 128.0, ycc[ys, xs, 2] - 128.0], axis=-1).astype(np.float32)
+
+
+def has_partial_streak(samples: np.ndarray | None, prof: np.ndarray) -> bool:
+    """True when at least `STREAK_SHARE` of sampled hair pixels sit >= `STREAK_DIST` away from
+    the character's profile (catches localized purple/red/blond streaks covering < 50 % of a gray
+    band, where band medians stay near the profile, e.g. 23a198/355eed p30 top-right nape sheen)."""
+    if samples is None or len(samples) == 0:
+        return False
+    ok = ~np.isnan(prof[:, 0])
+    if ok.sum() < 2:
+        return False
+    cb_t = np.interp(samples[:, 0], CENTERS[ok], prof[ok, 0])
+    cr_t = np.interp(samples[:, 0], CENTERS[ok], prof[ok, 1])
+    dist = np.hypot(samples[:, 1] - cb_t, samples[:, 2] - cr_t)
+    return bool((dist >= STREAK_DIST).mean() >= STREAK_SHARE)
+
+
 def black_hair(ycc: np.ndarray, region: np.ndarray, others: list[np.ndarray]) -> np.ndarray | None:
     """(Cb, Cr) of a colored cover head's hair if it is black, else None. `others`: the other
     cover heads' hair regions on the same page; hair mostly shared with one describes neither."""
@@ -347,6 +378,7 @@ class _Head:
     tone: float | None
     character: int = -1
     neighbors: list[int] = field(default_factory=list)
+    samples: np.ndarray | None = None
 
 
 def _is_neutral_dark(head: _Head) -> bool:
@@ -415,7 +447,7 @@ def plan(
         if h.tone is None:
             continue
         if c in profiles and ranges[c][0] <= h.tone <= ranges[c][1]:
-            if matches(h.bands, profiles[c]):
+            if matches(h.bands, profiles[c]) and not has_partial_streak(h.samples, profiles[c]):
                 continue
             support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
             black_ok = False
@@ -668,7 +700,9 @@ class HairFixer:
             ycc = np.asarray(colored(index).convert("YCbCr"), np.float32)
             for box, feature, tone, ht in zip(prep.boxes, prep.features, prep.tones, prep.hair_tones, strict=True):
                 region = hair_region(hair, box)
-                heads.append(_Head(index, box, feature, band_chroma(ycc, g, region), tone))
+                heads.append(
+                    _Head(index, box, feature, band_chroma(ycc, g, region), tone, samples=hair_samples(ycc, g, region))
+                )
                 hair_tones.append(ht)
             hair_masks[index] = prep.hair_mask
         if len(heads) < 2:
