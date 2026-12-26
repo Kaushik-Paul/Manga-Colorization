@@ -60,7 +60,7 @@ log = logging.getLogger(__name__)
 
 CCIP_REPO = "deepghs/ccip_onnx"
 CCIP_REVISION = "eb2acdd29af1703388d3d0c04221add322bc9110"
-CCIP_FILE = "ccip-caformer-24-randaug-pruned/model_feat.onnx"
+CCIP_FILE = "ccip-caformer_b36-24/model_feat.onnx"
 CCIP_SIZE = 384
 CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], np.float32)
 CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], np.float32)

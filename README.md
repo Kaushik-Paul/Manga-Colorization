@@ -174,7 +174,7 @@ uv run python -m main.scripts.benchmark --pages <dir> --refs <dir>   # spends GP
   - Hand detector `hand_detect_v1.0_s` (deepghs/anime_hand_detection): OpenRAIL.
   - Censor detector `censor_detect_v1.0_s` (deepghs/anime_censor_detection): MIT.
 - Hair fix (`main/colorizer/hair.py`): the skin hints' head detector and AnimeSeg, plus CCIP
-  `ccip-caformer-24-randaug-pruned` (deepghs/ccip_onnx), OpenRAIL; downloaded at run time.
+  `ccip-caformer_b36-24` (deepghs/ccip_onnx), OpenRAIL; downloaded at run time.
 - Color library images: generated with FLUX.2 [klein] 4B (Apache-2.0), see
   `main/colorizer/assets/library/library.json`.
 - You are responsible for the manga you process.

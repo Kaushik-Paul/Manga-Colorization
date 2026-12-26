@@ -982,6 +982,33 @@ Read the part you need before a quality change or experiment, and add new findin
   run time, so parallel calls use the same quota or more. GPU time is already 60–85 % of a
   job's wall time, and the daily quota, not the clock, limits the page count. Two calls in
   flight would also make it easy to pass the reserve and spend credits.
+- **Model audit & CPU model benchmarks (2026-12-26, private scratch CPU Space, 0 GPU quota):**
+  checked all 9 models against 2025–2026 Hugging Face Hub and arXiv releases, targeting similar
+  heaviness on both ZeroGPU and Colab T4 (15.6 GB VRAM).
+  - **Primary GPU colorizer — keep Cobra:** no newer Cobra weights since Apr 2025 (2026 commits
+    are README-only). Newer alternatives don't fit the budget: FLUX.2-klein-9B RefControl LoRA
+    (needs undistilled 9B Base + 8B Qwen3, ~50 steps, non-commercial, OOMs T4 and 5–10× slower),
+    ColorizeDiffusionXL (18 GB checkpoint, CC-BY-NC-SA, single-ref sketch), MangaDiT (12B
+    FLUX.1-dev, A100 80 GB, no standalone HF weights), Sana Manga Coloring v2 (reference-free),
+    FLUX.2-klein-4B (no mature reference-manga LoRA).
+  - **CCIP (`ccip-caformer_b36-24/model_feat.onnx`) — shipped:** same `deepghs/ccip_onnx` repo
+    and OpenRAIL license (366 MB vs 143 MB, 0 extra GPU/Colab cost). On Gitei's 288 hand-labeled
+    heads (338 detected heads): wrong `W↔Y` assignments fell **8 → 4** (precision **95.7 % →
+    97.5 %**, fixing `p6:1`, `p7:2`, `p10:6`, `p30:1`), and off-cover husband `H` collisions onto
+    woman `W` fell **18/19 → 2/19** (9× drop). Trade-off: 2.2× slower per head on CPU (1764 vs
+    789 ms/head on 2 vCPU) and more conservative `W/Y` recall (158/267 vs 180/267 assigned).
+  - **Rejected CPU swaps:**
+    - `AnimeSeg v4` (`anime_seg_mask2former_v4.safetensors`, Swin-L): faster on PyTorch CPU
+      (9.6 vs 17.0 s/page on 2 vCPU) but worse on grayscale skin (`netorase_p010` 100 % blank
+      background; `osanazuma_p020` and `deliheal_p003` lost large bare-skin regions).
+      `AnimeSeg-Next` (Dec 2026) is gated (HTTP 403).
+    - `booru_yolo` `yolov8m_as03`: 2× slower (2256 vs 1172 ms/page) and 0/11 bare hits (`as`
+      branch is SFW-only).
+    - `anime_head_detection` `v2.0_s_yv11` (410 vs 449 ms/page, 2 fewer heads) and `v2.0_m_yv11`
+      (774 ms/page, still missed `netorase` p15/p30 and `deliheal` p48).
+    - `hand_detect_v1.0_s`, `censor_detect_v1.0_s`, `skytnt/anime-seg` `isnetis.onnx` are already
+      the latest/largest weights; `wd-eva02-large-tagger-v3` and `pixai-tagger-v0.9-onnx` are ~3×
+      heavier (1.2 GB).
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
