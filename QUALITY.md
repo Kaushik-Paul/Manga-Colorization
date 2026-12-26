@@ -991,12 +991,26 @@ Read the part you need before a quality change or experiment, and add new findin
     ColorizeDiffusionXL (18 GB checkpoint, CC-BY-NC-SA, single-ref sketch), MangaDiT (12B
     FLUX.1-dev, A100 80 GB, no standalone HF weights), Sana Manga Coloring v2 (reference-free),
     FLUX.2-klein-4B (no mature reference-manga LoRA).
-  - **CCIP (`ccip-caformer_b36-24/model_feat.onnx`) — shipped:** same `deepghs/ccip_onnx` repo
-    and OpenRAIL license (366 MB vs 143 MB, 0 extra GPU/Colab cost). On Gitei's 288 hand-labeled
-    heads (338 detected heads): wrong `W↔Y` assignments fell **8 → 4** (precision **95.7 % →
-    97.5 %**, fixing `p6:1`, `p7:2`, `p10:6`, `p30:1`), and off-cover husband `H` collisions onto
-    woman `W` fell **18/19 → 2/19** (9× drop). Trade-off: 2.2× slower per head on CPU (1764 vs
-    789 ms/head on 2 vCPU) and more conservative `W/Y` recall (158/267 vs 180/267 assigned).
+  - **CCIP (`ccip-caformer_b36-24/model_feat.onnx`) — shipped (PR #142, Space `d89582d7`):** same
+    `deepghs/ccip_onnx` repo and OpenRAIL license (366 MB vs 143 MB, 0 extra GPU/Colab cost). On
+    Gitei's 288 hand-labeled heads (338 detected heads): wrong `W↔Y` assignments fell **8 → 4**
+    (precision **95.7 % → 97.5 %**, fixing `p6:1`, `p7:2`, `p10:6`, `p30:1`), and off-cover
+    husband `H` collisions onto woman `W` fell **18/19 → 2/19** (9× drop). Trade-off: 2.2× slower
+    per head on CPU (1764 vs 789 ms/head on 2 vCPU) and more conservative `W/Y` recall (158/267
+    vs 180/267 assigned).
+    - Live end-to-end Worker retest on Space `d89582d7` (full 50p `b630de`, 47 grayscale + 3
+      color, temp job `20261226-082019-cb90eb` deleted via `/job_action`, 0 GCS leftovers):
+      `238.9 s` total worker time, `131.2 s` GPU function (`2.79 s/page`), `138.4 s` Hub quota
+      (`2.94 s/page`). **Better:** `p27` middle panel ginger-red → dark black, `p08` middle-right
+      & bottom-right red → dark black, and `p44` top panel (second wife's brown bob, wrongly
+      turned black by old CCIP on `c944b443`) now stays warm brown matching `p43`; `p35` & `p40`
+      brown bob preserved. **Worse / missed:** `p42` bottom-left (second wife's brown bob) stayed
+      navy blue (previously fixed on `c944b443` via PR #136's `LOCAL_SIM=0.78`), `p30` upside-down
+      wife head stayed warm brown, and `p44` bottom back-of-head turned dark. Cause: `b36-24`'s
+      sharper cosine space (`deepghs/ccip_onnx` optimal distance threshold `0.213` vs `0.178`,
+      ~0.035–0.05 lower raw cosine similarities) makes `hair.py`'s `LOCAL_SIM=0.78` /
+      `BLACK_NEIGHBOR_PAIR=0.75` / `BLACK_SIMILARITY=0.68` gates slightly too tight; tracked in
+      `FUTURE_FIXES.md` for 0-GPU offline recalibration via `/identity_inputs`.
   - **Rejected CPU swaps:**
     - `AnimeSeg v4` (`anime_seg_mask2former_v4.safetensors`, Swin-L): faster on PyTorch CPU
       (9.6 vs 17.0 s/page on 2 vCPU) but worse on grayscale skin (`netorase_p010` 100 % blank
