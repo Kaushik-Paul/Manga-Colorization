@@ -332,3 +332,35 @@ def test_prefetch_swallows_model_errors():
     assert prefetch.prepare_reference(0, page) is False
     assert prefetch.failed is True
     assert prefetch.prepare_page(0, page) is False
+
+
+def test_plan_black_cover_adapts_to_stylized_cover_similarity_floor():
+    """On stylized covers where b36-24's gray-to-color similarity peaks around 0.60 (well below
+    BLACK_SIMILARITY=0.68), the per-character gate adapts via p95_own - TOP_SLACK down to
+    BLACK_SIMILARITY_FLOOR so drifted black-cover heads are still fixed."""
+    cover = np.array([1.0, 0.0, 0.0], np.float32)
+    # 16 drifted heroine heads at gray-to-color cosine similarity 0.60 (all drifted red).
+    feat = np.array([0.60, 0.80, 0.0], np.float32)
+    red = [(0, 0.0, 0.0), (500, -14.0, 26.0), (500, -14.0, 26.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    heads = [H._Head(i, (0, 0, 10, 10, "head", 0.9), feat, red, 80.0) for i in range(16)]
+    todo, _ = H.plan(heads, cover[None], black={0: np.array([-2.0, 4.0], np.float32)})
+    assert len(todo) == 16
+
+
+def test_plan_local_consensus_tolerates_moderate_neighbor_spread():
+    """Unassigned recurring character whose neighbors vary by ~12 chroma around warm brown still
+    fixes a clearly drifted navy-blue head (dist > LOCAL_NEAR) instead of failing NEAR=10."""
+    cover = np.array([1.0, 0.0, 0.0], np.float32)
+    char2 = np.array([0.0, 1.0, 0.0], np.float32)
+    black = [(0, 0.0, 0.0), (500, 0.0, 0.0), (500, 0.0, 0.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    dark_b = [(0, 0.0, 0.0), (500, -4.0, 4.0), (500, -4.0, 4.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    warm_b = [(0, 0.0, 0.0), (500, -11.0, 15.0), (500, -11.0, 15.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    blue = [(0, 0.0, 0.0), (500, 16.0, -10.0), (500, 16.0, -10.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    heads = [H._Head(i, (0, 0, 10, 10, "head", 0.9), cover, black, 20.0) for i in range(15)]
+    # 6 unassigned brown neighbors (~12 chroma apart, so only 2/6 would match within NEAR=10 if
+    # the KDE peak sits at dark_b), plus 1 clearly drifted navy-blue head on page 21.
+    for i in range(6):
+        heads.append(H._Head(15 + i, (0, 0, 10, 10, "head", 0.9), char2, dark_b if i < 2 else warm_b, 70.0))
+    heads.append(H._Head(21, (0, 0, 10, 10, "head", 0.9), char2, blue, 70.0))
+    todo, _ = H.plan(heads, cover[None])
+    assert 21 in todo and all(p not in todo for p in range(15, 21))
