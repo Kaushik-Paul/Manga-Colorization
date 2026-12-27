@@ -92,6 +92,9 @@ COVERED = frozenset({"bust", "shld", "belly", "butt"})
 CENSOR_COVERED_PROMOTE = frozenset({"bust", "belly", "butt"})
 SEG_CLOTHES = 10
 CENSOR_COVERED_MAX_CLOTHES = 0.05
+# A bare back/shoulder (`c1cd1d` p10: skin=72 %, cl=0 %) connected to a bare torso shouldn't be
+# cut by a `shld` box when AnimeSeg sees overwhelmingly skin and almost no clothes.
+BARE_SHLD_MIN_SKIN = 0.50
 MIN_SCORE = 0.3  # boxes below this are ignored (lower ones only add noise)
 NMS_IOU = 0.7  # imgutils' default for booru_yolo
 VIEW_SHARE = 0.6  # the two extra views: this share of the long side, at each end
@@ -593,7 +596,19 @@ def gate_mask(skin: np.ndarray, boxes: list[Box], labels: np.ndarray | None = No
     bare = np.zeros((h, w), bool)
     for x1, y1, x2, y2, _, _ in bare_boxes(boxes, labels):
         bare[max(0, y1) : y2, max(0, x1) : x2] = True
-    covered = box_mask(boxes, COVERED, (h, w)) & ~bare
+    covered = np.zeros((h, w), bool)
+    for x1, y1, x2, y2, label, score in boxes:
+        if label in COVERED and score >= MIN_SCORE:
+            if label == "shld" and labels is not None:
+                inside = labels[max(0, y1) : min(h, y2), max(0, x1) : min(w, x2)]
+                if (
+                    inside.size
+                    and float((inside == SEG_CLOTHES).mean()) < CENSOR_COVERED_MAX_CLOTHES
+                    and float((inside == SEG_SKIN).mean()) >= BARE_SHLD_MIN_SKIN
+                ):
+                    continue
+            covered[max(0, y1) : y2, max(0, x1) : x2] = True
+    covered &= ~bare
     cens = np.zeros((h, w), bool)
     for x1, y1, x2, y2, label, score in boxes:
         if label in CENSOR_LABELS and score >= CENSOR_SKIN_SEED_SCORE:
