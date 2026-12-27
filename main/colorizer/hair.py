@@ -162,10 +162,16 @@ def assign(features: np.ndarray, pages: list[int], covers: np.ndarray) -> np.nda
     for _ in range(20):
         votes = np.where(valid[..., None], x[nn], 0).sum(1) / np.maximum(valid.sum(1), 1)[:, None]
         x = SELF_WEIGHT * sim + (1 - SELF_WEIGHT) * votes
-    top = np.percentile(x, 95, axis=0) - TOP_SLACK
     best = x.argmax(1)
     ordered = np.sort(x, axis=1)
     margin = ordered[:, -1] - ordered[:, -2] if x.shape[1] > 1 else np.full(len(x), np.inf)
+    # Per-character 95th percentile over heads closest to that character (so a dominant character
+    # on an overlapping cover cannot raise another character's threshold above its own heads).
+    top = np.empty(x.shape[1], np.float32)
+    for col in range(x.shape[1]):
+        mine = (best == col) & (margin >= MARGIN)
+        vals = x[mine, col] if mine.any() else x[:, col]
+        top[col] = np.percentile(vals, 95) - TOP_SLACK
     ok = (margin >= MARGIN) & (x[np.arange(len(x)), best] >= top[best])
     return np.where(ok, best, -1), nn, valid
 
@@ -219,6 +225,13 @@ def fix_region(hair: np.ndarray, gray: np.ndarray, box: Box) -> np.ndarray:
         # Solid-black hair (tone ~ 0) is clipped at 0 so +-REGION_TONE only spans [0, 50], dropping
         # dark-gray shading (54-100); give dark hair the same 100-level window as mid-tone hair.
         near |= gray <= max(tone, 2 * REGION_TONE)
+    # Bimodal black-inked light hair (e.g. Gitei's blond Yuji: >= 25 % ink < 60 and >= 25 % bright
+    # strands >= 180): the median lands in the empty middle (~130), missing white strands (255) by
+    # > REGION_TONE and < HIGHLIGHT_TONE. Include both modes while keeping mid-gray props out.
+    x1, y1, x2, y2 = (int(v) for v in box[:4])
+    in_g = gray[y1:y2, x1:x2][hair[y1:y2, x1:x2]]
+    if in_g.size >= 100 and (in_g < 60).mean() >= 0.25 and (in_g >= 180).mean() >= 0.25:
+        near |= (gray >= 180) | (gray < 60)
     core = _components_touching(hair & near & lim, box)
     r = max(1, int(hair.shape[1] * 0.012))
     closed = cv2.morphologyEx(core.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=r)
@@ -397,7 +410,10 @@ def _is_neutral_dark(head: _Head) -> bool:
 
 
 def plan(
-    heads: list[_Head], covers: np.ndarray, black: dict[int, np.ndarray] | None = None
+    heads: list[_Head],
+    covers: np.ndarray,
+    black: dict[int, np.ndarray] | None = None,
+    cover_pages: list[int] | None = None,
 ) -> tuple[dict[int, list[tuple[Box, int]]], dict[int, np.ndarray]]:
     """Which heads to fix, by page: (head box, profile id), and each profile.
     `black`: the cover's hair chroma of black-haired cover characters (`black_hair`); their
@@ -410,10 +426,10 @@ def plan(
     from main.colorizer.clothes import group_covers  # clothes imports this module
 
     black = black or {}
-    # Cover heads of one character (CCIP >= clothes.MERGE, e.g. a cover and its textless copy) are
-    # one character, as in the clothes fix: two near-equal covers split every head's identity below
-    # MARGIN, so none was assigned (3f419e: 0 of 190).
-    group = group_covers(covers)
+    # Cover heads of one character across different covers (CCIP >= clothes.MERGE, e.g. a cover
+    # and its textless copy) are one character, as in the clothes fix; two heads on the same cover
+    # page are distinct people and are never merged.
+    group = group_covers(covers, cover_pages)
     ids = sorted(set(group))
     members = [[i for i, g in enumerate(group) if g == gid] for gid in ids]
     unit = covers / np.linalg.norm(covers, axis=1, keepdims=True)
@@ -669,7 +685,7 @@ class HairFixer:
         black_override: bool = True,
     ) -> dict[int, Image.Image]:
         t = time.perf_counter()
-        covers, black, garments = [], {}, []
+        covers, cover_pages, black, garments = [], [], {}, []
         ref_ok = prefetch is not None and (not do_clothes or prefetch.clothes)
         for r_idx, ref in enumerate(references):
             prep_ref = prefetch.refs.get(r_idx) if ref_ok else None
@@ -677,6 +693,7 @@ class HairFixer:
                 prep_ref = self._prepare_ref(ref, do_clothes)
             offset = len(covers)
             covers.extend(prep_ref.covers)
+            cover_pages.extend([r_idx] * len(prep_ref.covers))
             garments.extend(prep_ref.garments)
             if black_override:
                 for local_i, chroma in prep_ref.black.items():
@@ -720,7 +737,7 @@ class HairFixer:
         if len(heads) < 2:
             return {}
 
-        todo, profiles = plan(heads, np.stack(covers), black) if do_hair else ({}, {})
+        todo, profiles = plan(heads, np.stack(covers), black, cover_pages=cover_pages) if do_hair else ({}, {})
         fixed = {}
         for index, items in todo.items():
             page = gray(index)
@@ -734,7 +751,9 @@ class HairFixer:
             if fixes:
                 fixed[index] = recolor(colored(index), g, fixes)
         hair_pages = len(fixed)
-        clothes_pages = self._fix_clothes(heads, hair_tones, covers, garments, packed_labels, gray, colored, fixed)
+        clothes_pages = self._fix_clothes(
+            heads, hair_tones, covers, garments, packed_labels, gray, colored, fixed, cover_pages=cover_pages
+        )
         log.info(
             "Hair fix: %d heads, %d assigned, %d black-haired cover characters, %d fixed on %d pages; "
             "clothes fixed on %d pages (prefetched %d/%d pages, %.1fs)",
@@ -751,13 +770,15 @@ class HairFixer:
         return fixed
 
     @staticmethod
-    def _fix_clothes(heads, hair_tones, covers, garments, packed_labels, gray, colored, fixed) -> int:
+    def _fix_clothes(
+        heads, hair_tones, covers, garments, packed_labels, gray, colored, fixed, cover_pages=None
+    ) -> int:
         """Clothes drift fix on top of the hair fix (`fixed` is updated); returns the pages changed."""
         from main.colorizer import clothes as C
 
         if not packed_labels:
             return 0
-        group = C.group_covers(np.stack(covers))
+        group = C.group_covers(np.stack(covers), cover_pages)
         outfits = C.outfits(group, garments)
         chars = C.characters(
             np.stack([h.feature for h in heads]), [h.page for h in heads], np.stack(covers), group, hair_tones

@@ -82,6 +82,9 @@ def test_group_covers_and_characters():
     a, b = np.eye(4)[0], np.eye(4)[1]
     group = C.group_covers(np.stack([a, a + 0.1 * b, b]))
     assert group == [0, 0, 2]
+    # Two similar heads on the SAME cover page (overlapping night-lit faces) stay separate characters.
+    assert C.group_covers(np.stack([a, a + 0.1 * b, b]), ref_pages=[0, 0, 1]) == [0, 1, 2]
+    assert C.group_covers(np.stack([a, a + 0.1 * b, b]), ref_pages=[0, 1, 1]) == [0, 0, 2]
     rng = np.random.default_rng(0)
     feats = np.vstack([a + 0.05 * rng.standard_normal((8, 4)), b + 0.05 * rng.standard_normal((8, 4))])
     tones = [40.0] * 7 + [200.0] + [100.0] * 8  # one of her heads has blond hair: someone else
