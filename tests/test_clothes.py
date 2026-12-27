@@ -95,6 +95,26 @@ def test_group_covers_and_characters():
     assert (alone == -1).all()
 
 
+def test_characters_single_cover_splits_cast_by_grayscale_clustering():
+    # Single cover character `a` plus a second recurring character `b` not on the cover (e.g.
+    # aab768 Tenchou + man in glasses): 2-means grayscale clustering separates `a` from `b`
+    # cleanly instead of assigning 90%+ of heads and tripping MAX_SHARE.
+    rng = np.random.default_rng(7)
+    cover = np.array([1.0, 0.0, 0.0, 0.0], np.float32)
+    lead = np.array([0.85, 0.52, 0.0, 0.0], np.float32)  # cos to cover = 0.85
+    other = np.array([0.65, 0.0, 0.76, 0.0], np.float32)  # cos to cover = 0.65, cos to lead = 0.55
+    feats = np.vstack(
+        [lead + 0.03 * rng.standard_normal((15, 4)), other + 0.03 * rng.standard_normal((12, 4))]
+    ).astype(np.float32)
+    tones = [40.0] * 27  # same black hair tone: CCIP alone must tell them apart
+    chars = C.characters(feats, list(range(27)), cover[None], [0], tones)
+    assert (chars[:15] == 0).all()
+    assert (chars[15:] == -1).all()
+    # A solo cast of one character (clusters cos > SINGLE_COVER_MAX_COS) still trips MAX_SHARE.
+    solo = (lead + 0.03 * rng.standard_normal((24, 4))).astype(np.float32)
+    assert (C.characters(solo, list(range(24)), cover[None], [0], [40.0] * 24) == -1).all()
+
+
 def test_hair_fixer_pass_fixes_clothes_with_its_own_models(monkeypatch):
     """The clothes fix rides on the hair fix's heads, labels and CCIP features (models stubbed)."""
     from PIL import Image
