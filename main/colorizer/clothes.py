@@ -236,16 +236,27 @@ def cover_garments(labels: np.ndarray, ycc: np.ndarray, boxes: list[Box]) -> lis
     return out
 
 
-def group_covers(features: np.ndarray) -> list[int]:
-    """Character per cover head: heads at CCIP similarity >= MERGE share one (the lowest index)."""
+def group_covers(features: np.ndarray, ref_pages: list[int] | None = None) -> list[int]:
+    """Character per cover head: heads at CCIP similarity >= MERGE share one (the lowest index).
+    When `ref_pages` (reference-page index per cover head) is given, two heads on the same cover
+    page are never merged into one character (overlapping faces on a night-lit cover like Gitei
+    scored 0.87 and collapsed both leads into one)."""
     f = features / np.linalg.norm(features, axis=1, keepdims=True)
     sim = f @ f.T
     group = list(range(len(f)))
     for i in range(len(f)):
         for j in range(i):
-            if sim[i, j] >= MERGE:
-                old, new = group[i], group[j]
-                group = [new if g == old else g for g in group]
+            if sim[i, j] < MERGE:
+                continue
+            old, new = group[i], group[j]
+            if old == new:
+                continue
+            if ref_pages is not None:
+                p_old = {ref_pages[k] for k, g in enumerate(group) if g == old}
+                p_new = {ref_pages[k] for k, g in enumerate(group) if g == new}
+                if p_old & p_new:
+                    continue
+            group = [new if g == old else g for g in group]
     return group
 
 
