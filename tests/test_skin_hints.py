@@ -410,6 +410,12 @@ def test_hinter_skin_color_takes_the_reference_with_most_skin():
     assert not np.array_equal(color.ramp, sh.POOL_RAMP)  # 5000 skin pixels per page in one band
     poor = _hinter([], skin_share=0.01).skin_color([little])  # too little skin
     assert poor.flat == sh.POOL_CHROMA and np.array_equal(poor.ramp, sh.POOL_RAMP)
+    # Night-blue or lavender-lit covers must fall back to POOL_CHROMA / POOL_RAMP.
+    night = Image.new("RGB", (100, 100), (110, 118, 138))
+    lavender = Image.new("RGB", (100, 100), (185, 155, 175))
+    for bad in (night, lavender):
+        c = _hinter([], skin_share=0.5).skin_color([bad])
+        assert c.flat == sh.POOL_CHROMA and np.array_equal(c.ramp, sh.POOL_RAMP)
 
 
 def test_cpu_threads_is_positive():

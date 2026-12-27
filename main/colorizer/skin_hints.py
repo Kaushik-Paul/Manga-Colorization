@@ -118,6 +118,8 @@ POOL_RAMP = np.array(
 )  # fmt: skip
 POOL_RAMP.flags.writeable = False
 MIN_BAND_PIXELS = 2000  # skin pixels a band needs on the series' pages to take their chroma
+SKIN_MAX_CB = -5.0  # cover skin above this is blue, lavender or gray ambient lighting (cdcbd9: +5..+6)
+SKIN_MIN_CR = 8.0  # cover skin below this is green, cyan or desaturated gray (604df0 band 2: +4)
 LIT_FACE_PERCENTILE = 40  # face pixels darker than this percentile get no hint (blush, shadow)
 DARK_SKIN_LUMA = 165  # a character's median skin luminance below this: dark skin, not shading
 
@@ -865,9 +867,15 @@ def dark_skin(labels: np.ndarray, luma: np.ndarray) -> np.ndarray:
     return dark
 
 
+def is_natural_skin_chroma(cb: float, cr: float) -> bool:
+    """True when (Cb, Cr) offsets from 128 are warm peach/tan/brown rather than night-blue,
+    lavender, green or gray ambient cover lighting."""
+    return cb <= SKIN_MAX_CB and cr >= SKIN_MIN_CR
+
+
 def reference_ramp(pages: list[tuple[Image.Image, np.ndarray]]) -> np.ndarray:
     """(Cb, Cr) per luminance band from colored pages' skin pixels; `POOL_RAMP` where a band has
-    fewer than `MIN_BAND_PIXELS`."""
+    fewer than `MIN_BAND_PIXELS` or non-warm ambient lighting (`is_natural_skin_chroma`)."""
     ramp = POOL_RAMP.copy()
     if not pages:
         return ramp
@@ -877,7 +885,9 @@ def reference_ramp(pages: list[tuple[Image.Image, np.ndarray]]) -> np.ndarray:
     for b in range(len(ramp)):
         sel = band == b
         if sel.sum() >= MIN_BAND_PIXELS:
-            ramp[b] = np.median(cb[sel]) - 128, np.median(cr[sel]) - 128
+            cb_m, cr_m = float(np.median(cb[sel]) - 128), float(np.median(cr[sel]) - 128)
+            if is_natural_skin_chroma(cb_m, cr_m):
+                ramp[b] = cb_m, cr_m
     return ramp
 
 
@@ -1022,7 +1032,7 @@ class SkinHinter:
                 share, cb, cr = reference_chroma(ref, skin)
                 if share >= MIN_REFERENCE_SKIN:
                     pages.append((ref, skin))
-                    if best is None or share > best[0]:
+                    if is_natural_skin_chroma(cb, cr) and (best is None or share > best[0]):
                         best = (share, cb, cr)
             return SkinColor((best[1], best[2]) if best else POOL_CHROMA, reference_ramp(pages))
         except Exception as exc:
