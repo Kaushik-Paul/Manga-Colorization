@@ -136,10 +136,13 @@ def restore_original_detail(
     colored: Image.Image,
     opts: ColorEnhance | None = None,
     clean_margins: bool = True,
+    protect_hint: Image.Image | None = None,
 ) -> Image.Image:
     """Source luminance (line art, text, screentone) at full input resolution, chroma
     (and optionally some low-frequency shading) from the model output. Pure-white page margins
-    and panel gutters connected to the border stay neutral white when `clean_margins` is True."""
+    and panel gutters connected to the border stay neutral white when `clean_margins` is True;
+    pixels inside `protect_hint` (RGBA skin hint) are kept so open-panel white-drawn bare skin
+    is never erased back to white."""
     opts = opts or ColorEnhance()
     src_l = source.convert("L")
     col = colored.convert("RGB").resize(src_l.size, Image.LANCZOS)
@@ -158,6 +161,18 @@ def restore_original_detail(
     if clean_margins:
         paper = paper_margin_mask(np.asarray(src_l))
         if paper.any():
+            if protect_hint is not None:
+                import cv2
+
+                alpha = protect_hint.convert("RGBA").getchannel("A")
+                if alpha.size != src_l.size:
+                    alpha = alpha.resize(src_l.size, Image.NEAREST)
+                prot = (np.asarray(alpha) > 127).astype(np.uint8)
+                if prot.any():
+                    k = max(3, int(src_l.width * 0.01)) | 1
+                    prot = cv2.dilate(prot, np.ones((k, k), np.uint8))
+                    prot_f = cv2.GaussianBlur(prot.astype(np.float32), (k, k), 0)
+                    paper = paper * (1.0 - prot_f)
             keep = 1.0 - paper
             ycc[..., 0] = ycc[..., 0] * keep + src_arr * paper
             ycc[..., 1] = 128.0 + (ycc[..., 1] - 128.0) * keep

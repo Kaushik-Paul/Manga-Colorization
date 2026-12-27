@@ -1151,8 +1151,11 @@ class Worker:
         if raw_images is None:
             outputs = [s.convert("RGB") for s in prepared.sources]
         else:
-            pairs = zip(prepared.sources, raw_images, strict=True)
-            outputs = [restore_original_detail(src, self._guard(img, palette), enhance) for src, img in pairs]
+            hints = prepared.hints or [None] * len(prepared.sources)
+            outputs = [
+                restore_original_detail(src, self._guard(img, palette), enhance, protect_hint=hint)
+                for src, img, hint in zip(prepared.sources, raw_images, hints, strict=True)
+            ]
         self._save_chunk(job, first, prepared.entries, outputs, taken)
         state["failed"] = state["failed"] + chunk_failed
         state["done"] += len(prepared.entries)
