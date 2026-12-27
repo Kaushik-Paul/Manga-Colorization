@@ -62,6 +62,23 @@ def test_gate_mask_expands_connected_skin_from_bare_and_high_conf_censor_boxes()
     assert not m_weak.any()
 
 
+def test_gate_mask_bare_shoulder_does_not_cut_connected_bare_torso():
+    # Continuous bare torso (y 20..180, x 40..160) seeded by bare `ass` at bottom; a `shld` box
+    # at top with >= 50 % skin and < 5 % clothes should not slice a seam across the bare back,
+    # whereas a clothed `shld` (>= 5 % clothes) or a standalone `shld` with no bare seed still blocks.
+    labels = np.zeros((200, 200), np.uint8)
+    labels[20:180, 40:160] = sh.SEG_SKIN
+    skin = labels == sh.SEG_SKIN
+    shld = (40, 20, 160, 90, "shld", 0.8)
+    ass = (40, 110, 160, 180, "ass", 0.9)
+    m = sh.gate_mask(skin, [shld, ass], labels)
+    assert m[50, 100]  # bare shoulder connected to bare torso is kept
+    assert not sh.gate_mask(skin, [shld], labels).any()  # shld alone never seeds skin
+    clothed_labels = labels.copy()
+    clothed_labels[20:40, 40:160] = sh.SEG_CLOTHES  # > 5 % clothes inside shld
+    assert not sh.gate_mask(clothed_labels == sh.SEG_SKIN, [shld, ass], clothed_labels)[50, 100]
+
+
 def test_bare_boxes_promotes_pose_boxes_only_when_overlapping_censor_box():
     split = (20, 100, 260, 190, "split", 0.7)
     jackx = (20, 100, 260, 190, "jackx", 0.4)
