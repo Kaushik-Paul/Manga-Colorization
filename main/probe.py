@@ -167,7 +167,7 @@ def colorize_pages(
     palette = reference_palette([r for _, r in refs]) if palette_guard else None
     out_dir = Path(tempfile.mkdtemp(prefix="colorized_"))
     files, page_reports = [], []
-    for (name, src), (image, background, timings, info) in zip(pages, results, strict=True):
+    for (name, src), (image, background, timings, info), hint in zip(pages, results, hints, strict=True):
         stem = Path(name).stem
         if background is not None:
             # Two-pass: characters from the series-guided pass, the rest from the library pass.
@@ -175,7 +175,7 @@ def colorize_pages(
             mask = _segmenter().mask(image)
             timings["segmentation_cpu"] = round(time.perf_counter() - t, 3)
             info["character_fraction"] = round(float(mask.mean()), 3)
-            restore_original_detail(src, image, enhance).save(out_dir / f"{stem}_charpass.png")
+            restore_original_detail(src, image, enhance, protect_hint=hint).save(out_dir / f"{stem}_charpass.png")
             Image.fromarray((mask * 255).astype("uint8")).save(out_dir / f"{stem}_mask.png")
             files += [str(out_dir / f"{stem}_charpass.png"), str(out_dir / f"{stem}_mask.png")]
             image = composite_passes(image, background, mask)
@@ -188,7 +188,7 @@ def colorize_pages(
         files.append(str(raw_path))
         if preserve_detail:
             detail_path = out_dir / f"{stem}_detail.png"
-            restore_original_detail(src, image, enhance).save(detail_path)
+            restore_original_detail(src, image, enhance, protect_hint=hint).save(detail_path)
             files.append(str(detail_path))
         named = _name_retrieved(info, refs, library_sets, skin, params.reference_tiles)
         page_reports.append({"page": name, "timings": timings, **named})
