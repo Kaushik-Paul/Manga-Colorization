@@ -5,6 +5,7 @@ from main.colorizer.postprocess import (
     BOOTSTRAP_COOL_MIN_SHARE,
     PRESETS,
     guard_cool_colors,
+    guard_hinted_skin,
     paper_margin_mask,
     reference_palette,
     restore_original_detail,
@@ -146,3 +147,30 @@ def test_bootstrap_cool_min_share_drops_stray_cyan_and_guard_pulls_all_the_way()
     enhanced = restore_original_detail(Image.new("L", (60, 60), 200), guarded, PRESETS["subtle"])
     _, cr1 = _ycc(enhanced)
     assert cr1.mean() > 0
+
+
+def test_guard_cool_colors_full_pull_at_mid_character_confidence():
+    palette = reference_palette([_cover()])
+    cyan = Image.new("RGB", (60, 60), (120, 220, 230))
+    # Mid-confidence character (0.55, like 4e07d1 p148) gets full pull; background (0.10) stays put.
+    mid, frac_mid = guard_cool_colors(cyan, palette, lambda im: np.full((im.height, im.width), 0.55, np.float32))
+    bg, frac_bg = guard_cool_colors(cyan, palette, lambda im: np.full((im.height, im.width), 0.10, np.float32))
+    assert frac_mid > 0.9 and _ycc(mid)[1].mean() > 0
+    assert frac_bg == 0.0 and np.array_equal(np.asarray(bg), np.asarray(cyan))
+
+
+def test_guard_hinted_skin_fixes_cool_patch_inside_warm_hint_only():
+    # Sky-blue patch on left half (hinted warm skin) and blue dress on right half (unhinted).
+    page = Image.new("RGB", (100, 100), (110, 140, 200))
+    hint = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+    hint.paste((240, 195, 165, 255), (0, 0, 50, 100))  # warm skin hint on left half
+    hint.paste((120, 122, 118, 255), (50, 0, 75, 100))  # neutral pubic-hair hint: must not trigger
+    out, frac = guard_hinted_skin(page, hint)
+    assert frac > 0.4
+    cb, cr = _ycc(out)
+    assert cb[50, 25] < -8 and cr[50, 25] > 10  # hinted bare skin pulled to warm peach
+    assert cb[50, 62] > 15 and cb[50, 88] > 15  # neutral hint and unhinted blue dress untouched
+    # Already-warm bare skin is untouched.
+    warm = Image.new("RGB", (100, 100), (242, 198, 170))
+    out_w, frac_w = guard_hinted_skin(warm, hint)
+    assert frac_w == 0.0 and np.array_equal(np.asarray(out_w), np.asarray(warm))

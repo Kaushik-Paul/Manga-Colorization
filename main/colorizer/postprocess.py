@@ -278,12 +278,48 @@ def guard_cool_colors(
     t, target = _cool_outliers(cb, cr, palette)
     if (t > 0.05).mean() < _GUARD_MIN_AREA:
         return colored, 0.0
-    t = t * np.clip(character_mask(colored), 0.0, 1.0)
+    t = t * _smoothstep(np.clip(character_mask(colored), 0.0, 1.0), 0.15, 0.50)
     if not (t > 1e-3).any():
         return colored, 0.0
     ycc[..., 1] = cb + t * (target[..., 0] - cb) + 128.0
     ycc[..., 2] = cr + t * (target[..., 1] - cr) + 128.0
     # Untouched pixels keep their exact RGB (the YCbCr round trip is off by a level or two).
+    src = np.asarray(colored.convert("RGB"))
+    out = np.where((t > 1e-3)[..., None], np.asarray(_to_rgb(ycc)), src)
+    return Image.fromarray(np.ascontiguousarray(out)), float((t > 0.05).mean())
+
+
+def guard_hinted_skin(colored: Image.Image, hint: Image.Image | None) -> tuple[Image.Image, float]:
+    """Pull cool/blue/cyan/green patches inside warm bare-skin hints back toward the hint's own
+    warm chroma. Covers with blue or purple clothes disable `guard_cool_colors` for those hues,
+    so Cobra can still paint sky-blue or cyan patches inside hinted bare skin (e.g. c1cd1d p56);
+    neutral pubic-hair hints (`Cb > -4` or `Cr < 6`) and unhinted clothes are never touched."""
+    if hint is None:
+        return colored, 0.0
+    import cv2
+
+    rgba = hint.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    rgb_hint = rgba.convert("RGB")
+    if rgba.size != colored.size:
+        alpha = alpha.resize(colored.size, Image.NEAREST)
+        rgb_hint = rgb_hint.resize(colored.size, Image.BILINEAR)
+    h_ycc = _ycbcr(rgb_hint)
+    h_cb, h_cr = h_ycc[..., 1] - 128.0, h_ycc[..., 2] - 128.0
+    warm = (np.asarray(alpha) > 127) & (h_cb <= -4.0) & (h_cr >= 6.0)
+    if not warm.any():
+        return colored, 0.0
+    ycc = _ycbcr(colored)
+    cb, cr = ycc[..., 1] - 128.0, ycc[..., 2] - 128.0
+    cool_cb = _smoothstep(cb, -2.0, 6.0)
+    cool_cr = _smoothstep(-cr, -4.0, 4.0)
+    t = np.maximum(cool_cb, cool_cr) * _smoothstep(np.hypot(cb, cr), _NEUTRAL_CHROMA, _COLORED_CHROMA)
+    warm_f = cv2.GaussianBlur(warm.astype(np.float32), (5, 5), 0)
+    t = t * warm_f
+    if not (t > 1e-3).any():
+        return colored, 0.0
+    ycc[..., 1] = cb + t * (h_cb - cb) + 128.0
+    ycc[..., 2] = cr + t * (h_cr - cr) + 128.0
     src = np.asarray(colored.convert("RGB"))
     out = np.where((t > 1e-3)[..., None], np.asarray(_to_rgb(ycc)), src)
     return Image.fromarray(np.ascontiguousarray(out)), float((t > 0.05).mean())
