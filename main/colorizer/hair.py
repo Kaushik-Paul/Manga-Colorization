@@ -90,7 +90,10 @@ TONE_RANGE = 25  # half-width of a character's hair tone range, at least (else 1
 # at gray 59-79). Lift the ceiling to DARK_SHADED_TONE (still below brown/blond hair and bald heads).
 DARK_SOLID_TONE = 40.0
 DARK_SHADED_TONE = 85.0
-SKIN_TONE_GAP = 20  # hair this close to the skin's gray can't be told from it
+SKIN_TONE_GAP = 20  # hair this close to the skin's gray can't be told from it ...
+# ... unless AnimeSeg cleanly separates abundant hair (>= 30 % of head box) alongside the face
+# (white-drawn blonde hair on white skin: 09f31d p13/19/20/24/28/35 measure 45-62 % hair).
+SKIN_TONE_MIN_HAIR = 0.30
 REGION_TONE = 50  # hair that gets fixed: within this of the head's hair gray ...
 HIGHLIGHT_TONE = 150  # ... plus enclosed pixels at least this far from it (white highlights)
 DARK_HAIR_TONE = 110  # ... and, for hair drawn darker than this, every darker hair pixel (shadows, ink)
@@ -494,6 +497,8 @@ def plan(
         if c in profiles and ranges[c][0] <= h.tone <= ranges[c][1]:
             if matches(h.bands, profiles[c]) and not has_partial_streak(h.samples, profiles[c]):
                 continue
+            if c not in black and _is_neutral_dark(h) and not has_partial_streak(h.samples, profiles[c]):
+                continue
             support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
             black_ok = False
             if c in black:
@@ -675,9 +680,10 @@ class HairFixer:
             tone = hair_tone(hair, g, box) if region.sum() >= MIN_HAIR else None
             x1, y1, x2, y2 = (int(v) for v in box[:4])
             in_skin = skin[y1:y2, x1:x2]
-            if tone is not None and in_skin.sum() >= 0.1 * in_skin.size:
+            in_hair = hair[y1:y2, x1:x2]
+            if tone is not None and in_skin.sum() >= 0.1 * in_skin.size and in_hair.mean() < SKIN_TONE_MIN_HAIR:
                 if abs(float(np.median(g[y1:y2, x1:x2][in_skin])) - tone) < SKIN_TONE_GAP:
-                    tone = None  # hair drawn in the skin's tone: AnimeSeg can't tell them apart
+                    tone = None  # sparse hair drawn in the skin's tone: AnimeSeg can't tell them apart
             features.append(ccip.feature(gray_rgb.crop(ccip_crop(box, page.size))))
             tones.append(tone)
             hair_tones.append(hair_tone(hair, g, box))
