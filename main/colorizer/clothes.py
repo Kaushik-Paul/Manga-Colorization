@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from main.colorizer.hair import EDGES, assign, tone_range
+from main.colorizer.hair import EDGES, assign, hair_tone, tone_range
 
 SEG_SKIN, SEG_FACE, SEG_HAIR, SEG_NOSE, SEG_CLOTHES = 1, 2, 3, 8, 10
 REF_AREA = 1280 * 1810  # page size the pixel counts below were tuned at; they scale with the page
@@ -55,6 +55,7 @@ MIN_FRAG = 0.15  # ... and this share of the region
 MIN_RATIO = 0.08  # region pixels per head-box pixel (less: foam, sheets, a sleeve)
 NEAR = 12.0  # chroma distance to the garment that counts as already right
 SKIN_GAP = 30  # face drawn this close to the garment's gray: skin and garment can't be told apart
+HAIR_GARMENT_GAP = 50  # head's hair gray must be at least this far to treat below-head SEG_HAIR as clothes
 PIECE_TONE = 20  # a piece: line-bounded area within this of the selection's median gray ...
 PIECE_GROW = 2.0  # ... recolored whole when at most this many times the selection, else skipped
 HAIR_TONE_HEADS = 5  # heads with hair a character needs for its hair tone gate
@@ -289,10 +290,50 @@ def characters(
     return chars
 
 
-def _below_heads(labels: np.ndarray, gray: np.ndarray, heads: list[tuple[Box, int]], garments: dict[int, list]):
+def _clothes_labels(
+    labels: np.ndarray, gray: np.ndarray, box: Box, area: np.ndarray, outfit: list[Garment]
+) -> np.ndarray:
+    """`labels` with below-head `SEG_HAIR` pixels matching a distinct-tone anchor garment promoted
+    to `SEG_CLOTHES`. AnimeSeg sometimes labels a dark/mid-tone sleeveless dress below black hair
+    as hair (604df0 p22: 28.9k px at gray 154 vs hair at 12), leaving `clothes_below` empty."""
+    ht = hair_tone(labels == SEG_HAIR, gray, box)
+    if ht is None:
+        return labels
+    y2 = max(0, int(box[3]))
+    x1, y1, x2 = max(0, int(box[0])), max(0, int(box[1])), min(labels.shape[1], int(box[2]))
+    face = labels[y1:y2, x1:x2] == SEG_FACE
+    face_tone = float(np.median(gray[y1:y2, x1:x2][face])) if face.sum() >= 200 else None
+    promote = np.zeros(labels.shape, bool)
+    for k, g in enumerate(outfit):
+        if not g.anchor or abs(ht - g.tone) < HAIR_GARMENT_GAP:
+            continue
+        if face_tone is not None and abs(face_tone - g.tone) < SKIN_GAP:
+            continue
+        if any(j != k and o.lo - RANGE_PAD <= g.tone <= o.hi + RANGE_PAD for j, o in enumerate(outfit)):
+            continue
+        promote[y2:] |= (
+            area[y2:]
+            & (labels[y2:] == SEG_HAIR)
+            & (gray[y2:] >= g.lo - RANGE_PAD)
+            & (gray[y2:] <= g.hi + RANGE_PAD)
+        )
+    if not promote.any():
+        return labels
+    out = labels.copy()
+    out[promote] = SEG_CLOTHES
+    return out
+
+
+def _below_heads(
+    labels: np.ndarray,
+    gray: np.ndarray,
+    heads: list[tuple[Box, int]],
+    garments: dict[int, list],
+    allow_hair_fallback: bool = False,
+):
     """Per head of a character with an anchor garment: (box, character, its own pixels, its body
-    area inside its panel and outside every head box, the head boxes, its clothes, the clothes'
-    line-bounded pieces)."""
+    area inside its panel and outside every head box, the head boxes, its effective labels, its
+    clothes, the clothes' line-bounded pieces)."""
     near = owner(labels.shape, [b for b, _ in heads])
     head_boxes = np.zeros(labels.shape, bool)
     for box, _ in heads:
@@ -301,16 +342,18 @@ def _below_heads(labels: np.ndarray, gray: np.ndarray, heads: list[tuple[Box, in
     line = gray < LINE
     min_piece = MIN_PIECE * gray.size / REF_AREA
     for i, (box, char) in enumerate(heads):
-        if not any(g.anchor for g in garments.get(char, [])):
+        outfit = garments.get(char, [])
+        if not any(g.anchor for g in outfit):
             continue
         mine = near == i
         area = panel_cut(gray, box, body_area(box, labels.shape)[1])
-        seed = clothes_below(labels, box, mine, area)
+        eff = _clothes_labels(labels, gray, box, area, outfit) if allow_hair_fallback else labels
+        seed = clothes_below(eff, box, mine, area)
         area &= ~head_boxes
         seed &= area
         comp = _components(seed & ~line)
         pieces = [comp == cid for cid in np.unique(comp[comp > 0])]
-        yield box, char, mine, area, head_boxes, seed, [p for p in pieces if p.sum() >= min_piece]
+        yield box, char, mine, area, head_boxes, eff, seed, [p for p in pieces if p.sum() >= min_piece]
 
 
 def outfit_pieces(
@@ -319,7 +362,7 @@ def outfit_pieces(
     """(character, median gray, pixels, median Cb, median Cr) of each clothes piece below the heads
     of characters with an anchor garment, for `calibrate`."""
     out = []
-    for _, char, _, _, _, _, pieces in _below_heads(labels, gray, heads, garments):
+    for _, char, _, _, _, _, _, pieces in _below_heads(labels, gray, heads, garments):
         for piece in pieces:
             out.append(
                 (
@@ -336,7 +379,9 @@ def outfit_pieces(
 def calibrate(garments: dict[int, list[Garment]], pieces: list[tuple]) -> dict[int, list[Garment]]:
     """Page tone of each anchor garment, learned from the pieces Cobra already colored like it. A
     colored cover can be darker than the drawing (Shinkansen's navy dress: cover luma ~60, drawn at
-    ~150), so where those pieces sit outside the cover's luma range, the range moves to them."""
+    ~150), so where those pieces sit outside the cover's luma range, the range moves to them and the
+    band profile resets to the garment's cover chroma (stale highlight bands on the cover washed
+    fixed dresses gray)."""
     out = {}
     for char, outfit in garments.items():
         mine = [p for p in pieces if p[0] == char]
@@ -350,7 +395,8 @@ def calibrate(garments: dict[int, list[Garment]], pieces: list[tuple]) -> dict[i
                 cum = np.cumsum(weights[order])
                 t = float(tones[order][np.searchsorted(cum, cum[-1] / 2)])
                 if not g.lo - RANGE_PAD <= t <= g.hi + RANGE_PAD:
-                    g = replace(g, lo=t - SUPPORT_TONE, hi=t + SUPPORT_TONE, tone=t)
+                    prof = np.tile(np.array(g.chroma, np.float32), (len(g.profile), 1))
+                    g = replace(g, lo=t - SUPPORT_TONE, hi=t + SUPPORT_TONE, tone=t, profile=prof)
             new.append(g)
         out[char] = new
     return out
@@ -377,14 +423,16 @@ def page_fixes(
     scale = gray.size / REF_AREA
     min_page, frag_pixels = MIN_PAGE * scale, FRAG_PIXELS * scale
     line = gray < LINE
-    not_head = ~np.isin(labels, (SEG_FACE, SEG_HAIR, SEG_NOSE))
     fixes = []
-    for box, char, mine, area, head_boxes, seed, pieces in _below_heads(labels, gray, heads, garments):
+    for box, char, mine, area, head_boxes, eff, seed, pieces in _below_heads(
+        labels, gray, heads, garments, allow_hair_fallback=True
+    ):
         outfit = garments[char]
         if seed.sum() < min_page:
             continue
+        not_head = ~np.isin(eff, (SEG_FACE, SEG_HAIR, SEG_NOSE))
         x1, y1, x2, y2 = (max(0, int(v)) for v in box[:4])
-        face = labels[y1:y2, x1:x2] == SEG_FACE
+        face = eff[y1:y2, x1:x2] == SEG_FACE
         face_tone = float(np.median(gray[y1:y2, x1:x2][face])) if face.sum() >= 200 else None
         # each line-bounded clothes piece votes by its median gray: exactly one garment, or none
         which = np.full(gray.shape, -1, np.int32)
@@ -398,9 +446,9 @@ def page_fixes(
                 continue
             if face_tone is not None and abs(face_tone - float(np.median(gray[s0]))) < SKIN_GAP:
                 continue  # garment drawn in the skin's tone
-            allowed = labels == SEG_CLOTHES
+            allowed = eff == SEG_CLOTHES
             if face_tone is None or abs(face_tone - g.tone) >= SKIN_GAP:
-                allowed |= labels == SEG_SKIN  # tight clothes AnimeSeg calls skin
+                allowed |= eff == SEG_SKIN  # tight clothes AnimeSeg calls skin
             fits = (gray >= g.lo - RANGE_PAD) & (gray <= g.hi + RANGE_PAD)
             grow = allowed & not_head & fits & ~line & ~((which != -1) & (which != k))
             comp = _components(grow | s0)

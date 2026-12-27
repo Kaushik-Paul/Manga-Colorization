@@ -142,13 +142,29 @@ def test_outfits_count_a_garment_on_two_covers_once():
 
 def test_calibrate_moves_a_garment_to_the_tone_its_right_pieces_are_drawn_at():
     navy = _garment(43, 81, (14, -10))  # the cover is darker than the drawing
+    navy.profile[2] = (10.0, -1.0)  # stale washed-out highlight band on the cover
     right = [(0, 150.0, 5000, 10.0, -8.0)] * 3  # Cobra got it right at gray ~150 three times
     wrong = [(0, 150.0, 5000, -10.0, 20.0)] * 5
     (moved,) = C.calibrate({0: [navy]}, right + wrong)[0]
     assert (moved.lo, moved.hi, moved.tone) == (130.0, 170.0, 150.0) and moved.chroma == navy.chroma
+    assert np.allclose(moved.profile, (14.0, -10.0))  # profile resets to cover chroma, not stale gray band
     assert C.calibrate({0: [navy]}, right[:2] + wrong)[0] == [navy]  # too little evidence
     assert C.calibrate({0: [navy]}, [(0, 70.0, 5000, 10.0, -8.0)] * 3)[0] == [navy]  # already in range
     assert C.calibrate({0: [navy]}, [(1, 150.0, 5000, 10.0, -8.0)] * 3)[0] == [navy]  # someone else's pieces
+
+
+def test_page_fixes_recovers_dress_mislabeled_as_hair_when_hair_tone_differs():
+    gray, labels = _layout(tone=150.0)
+    cover = C.cover_garments(labels, _ycc(gray, labels == C.SEG_CLOTHES, 14, -10), [HEAD])[0]  # navy dress
+    # Head has solid-black hair (gray 15); AnimeSeg mislabels the mid-gray (150) dress below as SEG_HAIR.
+    gray[40:90, 150:250], labels[40:90, 150:250] = 15, C.SEG_HAIR
+    labels[140:380, 120:280] = C.SEG_HAIR
+    dress = (gray == 150) & (np.arange(400)[:, None] >= 140)
+    (region, _), = C.page_fixes(labels, gray, _ycc(gray, dress, -13, 7), [(HEAD, 0)], {0: cover})  # olive drift
+    assert region[dress].mean() > 0.95 and not region[40:90, 150:250].any()  # dress fixed, hair untouched
+    # When hair is drawn at the same gray tone as the dress (within HAIR_GARMENT_GAP), do not touch SEG_HAIR.
+    gray[40:90, 150:250] = 140
+    assert C.page_fixes(labels, gray, _ycc(gray, dress, -13, 7), [(HEAD, 0)], {0: cover}) == []
 
 
 def test_same_hue_is_no_drift():
