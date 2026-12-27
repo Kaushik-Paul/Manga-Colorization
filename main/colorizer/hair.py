@@ -109,6 +109,12 @@ BLACK_NEIGHBOR_SIMILARITY = 0.62
 BLACK_NEIGHBOR_PAIR = 0.75
 BLACK_NEIGHBOR_MIN = 5
 BLACK_NEIGHBOR_SHARE = 0.5
+# Turned/upside-down heads of a black-haired cover character have lower gray-to-color similarity
+# (fce53c p4-p41: own 0.48-0.62) yet match the grayscale centroid of her confirmed (own >= hi_sim)
+# heads at 0.84-0.92, while other characters sit <= 0.75 (b63ac2 second wife: 0.71-0.75).
+BLACK_PROTO_MIN = 5
+BLACK_PROTO_SIM = 0.80
+BLACK_PROTO_MARGIN = 0.08
 LOCAL_NEIGHBORS = 15  # candidate cross-page neighbors for unassigned or off-range heads
 LOCAL_SIM = 0.78  # minimum CCIP similarity for a same-character local neighbor
 LOCAL_MIN_HEADS = 5  # same-tone cross-page neighbors needed to form a local hair profile
@@ -446,20 +452,35 @@ def plan(
     for i, h in enumerate(heads):
         h.character = int(characters[i])
         h.neighbors = [int(j) for j, v in zip(nn[i], valid[i], strict=True) if v]
-    profiles, ranges, black_gates = {}, {}, {}
+    profiles, ranges, black_gates, gray_protos = {}, {}, {}, {}
     for c in range(len(covers)):
         mine = [h for h in heads if h.character == c]
         tones = [h.tone for h in mine if h.tone is not None]
         if len(mine) >= MIN_HEADS and len(tones) >= MIN_HEADS:
             profiles[c] = profile([h.bands for h in mine])
+            ranges[c] = tone_range(tones)
+            c_idx = [
+                i
+                for i, h in enumerate(heads)
+                if h.character == c and h.tone is not None and ranges[c][0] <= h.tone <= ranges[c][1]
+            ]
             if c in black:
                 profiles[c] = np.tile(black[c], (len(CENTERS), 1)).astype(np.float32)
-                c_idx = [i for i, h in enumerate(heads) if h.character == c]
-                p95_own = float(np.percentile(own[c_idx, c], 95))
+                p95_own = float(np.percentile(own[[i for i, h in enumerate(heads) if h.character == c], c], 95))
                 hi_sim = max(BLACK_SIMILARITY_FLOOR, min(BLACK_SIMILARITY, p95_own - TOP_SLACK))
                 lo_sim = min(BLACK_NEIGHBOR_SIMILARITY, hi_sim - (BLACK_SIMILARITY - BLACK_NEIGHBOR_SIMILARITY))
                 black_gates[c] = (hi_sim, lo_sim)
-            ranges[c] = tone_range(tones)
+                seeds = [i for i in c_idx if own[i, c] >= hi_sim]
+                if len(seeds) >= BLACK_PROTO_MIN:
+                    proto = unit_f[seeds].mean(0)
+                    norm = float(np.linalg.norm(proto))
+                    if norm > 0:
+                        gray_protos[c] = (proto / norm).astype(np.float32)
+            elif len(c_idx) >= BLACK_PROTO_MIN:
+                proto = unit_f[c_idx].mean(0)
+                norm = float(np.linalg.norm(proto))
+                if norm > 0:
+                    gray_protos[c] = (proto / norm).astype(np.float32)
     pages = np.asarray([h.page for h in heads])
     pair = unit_f @ unit_f.T
     pair[pages[:, None] == pages[None, :]] = -np.inf
@@ -479,7 +500,15 @@ def plan(
                 hi_sim, lo_sim = black_gates[c]
                 if own[i, c] >= hi_sim:
                     black_ok = True
-                elif own[i, c] >= lo_sim and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
+                elif c in gray_protos:
+                    sim_c = float(unit_f[i] @ gray_protos[c])
+                    other_max = max(
+                        (float(unit_f[i] @ p) for o, p in gray_protos.items() if o != c),
+                        default=-1.0,
+                    )
+                    if sim_c >= BLACK_PROTO_SIM and sim_c - other_max >= BLACK_PROTO_MARGIN:
+                        black_ok = True
+                if not black_ok and own[i, c] >= lo_sim and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
                     hi_strong = sum(
                         heads[j].character == c
                         and own[j, c] >= hi_sim

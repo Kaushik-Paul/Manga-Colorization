@@ -377,6 +377,25 @@ def test_plan_black_cover_adapts_to_stylized_cover_similarity_floor():
     assert len(todo) == 16
 
 
+def test_plan_black_cover_gray_prototype_catches_turned_heads_only():
+    # Cover at [1, 0, 0]; 10 confirmed frontal grayscale heads around [0.75, 0.66, 0] (own=0.75),
+    # 8 turned/upside-down heroine heads around [0.54, 0.84, 0] (own=0.54 < lo_sim, yet
+    # grayscale-centroid sim ~ 0.96 >= 0.80), and 1 unrelated head at [0.54, 0.30, 0.79] (sim ~ 0.60).
+    rng = np.random.default_rng(19)
+    cover = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], np.float32)
+    frontal = np.array([0.75, 0.66, 0.0], np.float32)
+    turned = np.array([0.54, 0.84, 0.0], np.float32)
+    other = np.array([0.54, 0.30, 0.79], np.float32)
+    red = [(0, 0.0, 0.0), (500, -14.0, 26.0), (500, -14.0, 26.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    box = (0, 0, 10, 10, "head", 0.9)
+    heads = [H._Head(i, box, frontal + 0.01 * rng.standard_normal(3), red, 80.0) for i in range(10)]
+    heads += [H._Head(20 + i, box, turned + 0.01 * rng.standard_normal(3), red, 80.0) for i in range(8)]
+    heads.append(H._Head(40, box, other, red, 80.0))
+    todo, _ = H.plan(heads, cover, black={0: np.array([-3.0, 4.0], np.float32)})
+    assert all(20 + i in todo for i in range(8))
+    assert 40 not in todo
+
+
 def test_plan_local_consensus_tolerates_moderate_neighbor_spread():
     """Unassigned recurring character whose neighbors vary by ~12 chroma around warm brown still
     fixes a clearly drifted navy-blue head (dist > LOCAL_NEAR) instead of failing NEAR=10."""
