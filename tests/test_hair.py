@@ -28,6 +28,22 @@ def test_assign_ignores_heads_on_the_same_page():
         assert all(page != [0, 0, 1][j] for j, v in zip(nn[i], valid[i], strict=True) if v)
 
 
+def test_assign_per_character_threshold_not_inflated_by_overlapping_dominant_character():
+    # Cover 0 (minor char) and Cover 1 (dominant char) overlap strongly (cos ~ 0.87).
+    # Dominant char's 40 heads score ~0.95 on Cover 1 and ~0.82 on Cover 0, while minor char's
+    # 10 heads score ~0.58 on Cover 0 and ~0.42 on Cover 1. Minor char's threshold must come
+    # from its own best==0 heads, not dominant char's higher scores on Cover 0.
+    rng = np.random.default_rng(42)
+    c1 = np.array([1.0, 0.0, 0.0], np.float32)
+    c0 = np.array([0.87, 0.49, 0.0], np.float32)
+    dom = np.array([0.96, 0.05, 0.27], np.float32)  # dom@c1=0.96, dom@c0=0.86
+    minor = np.array([0.42, 0.44, 0.79], np.float32)  # minor@c0=0.58, minor@c1=0.42
+    feats = np.vstack([dom + 0.01 * rng.standard_normal((40, 3)), minor + 0.01 * rng.standard_normal((10, 3))])
+    chars, _, _ = H.assign(feats, list(range(50)), np.stack([c0, c1]))
+    assert (chars[:40] == 1).all()
+    assert (chars[40:] == 0).all()
+
+
 def _black_hair_page():
     """Black hair (0) with a white highlight inside, a brown-haired neighbor (110) touching it,
     and a mid-gray eye mask (125) the segmenter also calls hair."""
@@ -50,6 +66,20 @@ def test_fix_region_keeps_neighbors_and_props_out():
     assert not region[65, 70]  # the eye mask
     assert not region[50, 120]  # the brown-haired neighbor
     assert H.hair_region(hair, box)[50, 120]  # ... which the color measurement does include
+
+
+def test_fix_region_includes_white_strands_of_bimodal_inked_blond_hair():
+    # Alternating black ink (0) and white blond strands (255) -> median lands around 128,
+    # yet white strands must be included while a mid-gray (120) touching neighbor stays out.
+    gray = np.full((200, 200), 240, np.float32)
+    hair = np.zeros((200, 200), bool)
+    hair[20:80, 40:100] = True
+    gray[20:80, 40:100] = 255
+    gray[20:80:2, 40:100] = 0  # 50 % black ink, 50 % white blond strands
+    gray[20:80, 100:140], hair[20:80, 100:140] = 120, True  # mid-gray neighbor touching box
+    region = H.fix_region(hair, gray, (40, 20, 100, 80, "head", 0.9))
+    assert region[21, 50] and region[20, 50]  # both white strand and black ink included
+    assert region[21:80:2, 40:100].mean() > 0.95
 
 
 def test_fix_region_takes_the_shadows_of_dark_hair_only():
