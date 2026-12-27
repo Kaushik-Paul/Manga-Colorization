@@ -211,7 +211,9 @@ def test_black_haired_cover_character_overrides_a_drifted_majority():
     for h in heads:
         h.feature = h.feature + 0.01 * rng.standard_normal(2)
     covers = np.array([[1.0, 0.0], [0.0, 1.0]])
-    assert sorted(H.plan(heads, covers)[0]) == [16, 17, 18, 19]  # the brown majority would turn black heads brown
+    # Without black_override (e.g. 0-cover archives), clean neutral solid-black hair must not be
+    # pulled brown by a drifted brown majority.
+    assert H.plan(heads, covers)[0] == {}
     todo, profiles = H.plan(heads, covers, {0: np.array([5.0, 0.0], np.float32)})
     assert np.allclose(profiles[0], (5, 0))
     assert sorted(todo) == list(range(16))  # every brown head, without a neighbor vote; black ones kept
@@ -219,6 +221,38 @@ def test_black_haired_cover_character_overrides_a_drifted_majority():
     brown[0].feature = np.array([0.6, 0.8])  # less like the cover head: needs the vote, and no neighbor is black
     todo, _ = H.plan(brown, covers, {0: np.array([5.0, 0.0], np.float32)})
     assert 0 not in todo and 1 in todo
+
+
+def test_prepare_page_keeps_abundant_white_drawn_blonde_hair_near_skin_tone():
+    # White-drawn blonde hair (gray 245) next to white face skin (gray 255): keep tone when
+    # AnimeSeg finds abundant hair (>= SKIN_TONE_MIN_HAIR), drop when sparse (blushing face guard).
+    gray = np.full((200, 200), 255, np.uint8)
+    head = (50, 50, 150, 150, "head", 0.9)  # 100x100 = 10,000 px
+
+    class Heads:
+        def detect(self, image, conf):
+            return [head]
+
+    class Ccip:
+        def feature(self, image):
+            return np.array([1.0, 0.0], np.float32)
+
+    def run_with(hair_rows):
+        labels = np.zeros((200, 200), np.uint8)
+        labels[50 : 50 + hair_rows, 50:150] = H.SEG_HAIR
+        labels[120:150, 50:150] = 2  # SEG_FACE (30 % of head box)
+        gray[50 : 50 + hair_rows, 50:150] = 245
+
+        class Seg:
+            def labels(self, image):
+                return labels
+
+        fixer = H.HairFixer(hinter=None)
+        fixer._models = lambda: (Heads(), Seg(), Ccip())
+        return fixer._prepare_page(Image.fromarray(gray), do_clothes=False).tones[0]
+
+    assert run_with(50) == 245.0  # 50 % hair in box: white-drawn blonde kept
+    assert run_with(15) is None  # 15 % sparse hair near skin tone: still guarded
 
 
 def test_black_haired_cover_borderline_head_uses_confirmed_neighbor_support():
