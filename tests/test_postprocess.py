@@ -90,6 +90,26 @@ def test_paper_margin_mask_skips_corner_full_bleed_blob():
     assert mask.max() == 0.0
 
 
+def test_restore_detail_protects_hinted_skin_from_open_panel_margin_leak():
+    # White page with an open panel border so paper_margin_mask floods into white-drawn bare skin.
+    src = np.full((120, 120), 255, dtype=np.uint8)
+    src[15:105, 15:19] = 0
+    src[15:19, 15:105] = 0
+    colored = Image.new("RGB", (120, 120), (248, 212, 185))
+    # Without protect_hint, the open interior is erased to pure white.
+    unprotected = np.asarray(restore_original_detail(Image.fromarray(src), colored, PRESETS["subtle"]))
+    assert tuple(unprotected[60, 60]) == (255, 255, 255)
+    # With protect_hint covering the bare body inside the panel, the skin stays warm peach while the margin stays white.
+    hint = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
+    hint.paste((240, 200, 175, 255), (40, 40, 90, 90))
+    protected = np.asarray(
+        restore_original_detail(Image.fromarray(src), colored, PRESETS["subtle"], protect_hint=hint)
+    )
+    assert tuple(protected[5, 5]) == (255, 255, 255)
+    px = protected[60, 60]
+    assert int(px[0]) - int(px[2]) > 30
+
+
 def test_palette_drops_tiny_logo_clusters_and_guards_indigo_blue():
     # Warm cover with a tiny 0.5 % cyan logo in the corner.
     cover = _cover()
