@@ -61,6 +61,14 @@ PIECE_GROW = 2.0  # ... recolored whole when at most this many times the selecti
 HAIR_TONE_HEADS = 5  # heads with hair a character needs for its hair tone gate
 HUE_NEAR = 30.0  # degrees: a region in the garment's hue with at least half its chroma isn't drift
 MAX_SHARE = 0.7  # a character claiming more of the page heads than this isn't told apart (aab768: 86 %)
+# Single-cover archives (1 cover character) have no competing cover head, so `hair.assign` gives
+# every head `margin = inf` and assigns 90 %+ of the cast (tripping `MAX_SHARE`). Splitting the
+# grayscale page features into 2 clusters creates a synthetic competitor when the manga clearly
+# has a second recurring character (aab768: cos=0.703, gap=0.108; c1cd1d: 0.216, 0.293).
+SINGLE_COVER_MIN_HEADS = 20
+SINGLE_COVER_MIN_SHARE = 0.15
+SINGLE_COVER_MAX_COS = 0.85
+SINGLE_COVER_COVER_GAP = 0.04
 BAND_PIXELS = 300  # pixels a gray band needs for the garment's profile
 SUPPORT_NEAR = 15.0  # page pieces this close (Cb, Cr) to a garment already have its color ...
 SUPPORT_PIECES = 3  # ... a garment needs this many of them to learn its page tone ...
@@ -276,17 +284,53 @@ def outfits(group: list[int], garments: list[list[Garment]]) -> dict[int, list[G
     return out
 
 
+def _single_cover_targets(features: np.ndarray, cover: np.ndarray) -> np.ndarray | None:
+    """When only one character appears on the covers, split the grayscale page head features into
+    two clusters to synthesize a competitor centroid `[cover_cluster, other_cluster]` for
+    `hair.assign`. Returns None unless both clusters are substantial, distinct (`<= SINGLE_COVER_MAX_COS`)
+    and one clearly matches the cover better (`>= SINGLE_COVER_COVER_GAP`)."""
+    if len(features) < SINGLE_COVER_MIN_HEADS:
+        return None
+    norms = np.linalg.norm(features, axis=1, keepdims=True)
+    if (norms <= 0).any():
+        return None
+    unit_f = (features / norms).astype(np.float32)
+    centers, lab = _kmeans(unit_f, 2)
+    c_norms = np.linalg.norm(centers, axis=1, keepdims=True)
+    if (c_norms <= 0).any():
+        return None
+    centers = centers / c_norms
+    share = np.bincount(lab, minlength=2) / len(lab)
+    if share.min() < SINGLE_COVER_MIN_SHARE or float(centers[0] @ centers[1]) > SINGLE_COVER_MAX_COS:
+        return None
+    unit_c = cover / np.linalg.norm(cover)
+    sims = centers @ unit_c
+    if abs(float(sims[0] - sims[1])) < SINGLE_COVER_COVER_GAP:
+        return None
+    order = [0, 1] if sims[0] >= sims[1] else [1, 0]
+    return centers[order]
+
+
 def characters(
     features: np.ndarray, pages: list[int], covers: np.ndarray, group: list[int], hair_tones: list[float | None]
 ) -> np.ndarray:
     """Character (a `group` id) per page head, -1 for none: `hair.assign` on each character's mean
-    cover feature, then heads outside the character's hair tone range dropped. A character that
-    claims more than MAX_SHARE of all heads is dropped: CCIP isn't telling the cast apart there (a
-    lone cover woman took a man's heads too, and his hoodie got her apron's green)."""
+    cover feature, then heads outside the character's hair tone range dropped. On single-cover
+    archives (`len(ids) == 1`), 2-means grayscale clustering synthesizes a competitor centroid so
+    the lone cover lead is cleanly separated from other recurring characters (e.g. aab768, c1cd1d).
+    A character still claiming more than MAX_SHARE of all heads is dropped as a final safety net."""
     c = covers / np.linalg.norm(covers, axis=1, keepdims=True)
     ids = sorted(set(group))
     means = np.stack([c[[i for i, g in enumerate(group) if g == gid]].mean(0) for gid in ids])
-    chars = np.array([ids[x] if x >= 0 else -1 for x in assign(features, pages, means)[0]])
+    if len(ids) == 1:
+        synth = _single_cover_targets(features, means[0])
+        if synth is not None:
+            raw = assign(features, pages, synth)[0]
+            chars = np.where(raw == 0, ids[0], -1)
+        else:
+            chars = np.array([ids[x] if x >= 0 else -1 for x in assign(features, pages, means)[0]])
+    else:
+        chars = np.array([ids[x] if x >= 0 else -1 for x in assign(features, pages, means)[0]])
     for gid in ids:
         tones = [t for t, ch in zip(hair_tones, chars, strict=True) if ch == gid and t is not None]
         if len(tones) < HAIR_TONE_HEADS:
