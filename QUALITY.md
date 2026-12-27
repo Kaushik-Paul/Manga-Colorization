@@ -1084,6 +1084,58 @@ Read the part you need before a quality change or experiment, and add new findin
     - `604df0` Worker slice (17 gray + 3 covers, `54.5 s` GPU): `p22` top-panel olive-brown dress
       → rich cover navy; `p8` bottom-right gray dress → rich cover navy; `p35` gray object and
       `p50` beige bra 100 % untouched; 0 regressions.
+- **2026-12-27 High #1–#3 Round 2 fix run & live retest — PRs #157–#159 (Space `7650f86f`, 0 extra GPU/page):**
+  0-GPU `/skin_hint_inputs` & `/identity_inputs` probes across 9 archives (`09f31d`, `9a2f14`,
+  `4e07d1`, `aab768`, `c1cd1d`, `07c0d6`, `a310f8`, `a50b88`, `604df0`) uncovered 3 more
+  root-cause bugs across all 3 High categories (plus mapped the hard detector limits on the rest):
+  - **PR #157 (`hair.py` — white-drawn blonde hair + protect clean solid-black hair):**
+    (1) `_prepare_page()` dropped `tone = None` whenever hair and face gray sat within
+    `SKIN_TONE_GAP = 20`, wiping out every frontal head of white-drawn blonde characters (`09f31d`
+    p13/19/20/24/28/35: hair gray 240–246 vs skin 253–255, `in_hair = 45–62 %`). Gating the drop
+    on `in_hair < SKIN_TONE_MIN_HAIR (0.30)` keeps the blushing-face guard for sparse hair while
+    restoring all 6 silver-drifted blonde pages on `09f31d` (and unlocking `07c0d6` blonde man
+    `p6/p14`); (2) non-black-override cover profiles (e.g. 0-cover `9a2f14` where Cobra drifted
+    half of black hair brown) now skip `_is_neutral_dark(h)` unless `has_partial_streak` fires,
+    saving 5 clean solid-black heads (`p1, 4, 5, 150`) on `9a2f14` and 1 on `09f31d`.
+  - **PR #158 (`skin_hints.py` — bare `shld` boxes don't cut bare torsos):**
+    In `gate_mask()`, a `shld` box with `< 5 %` AnimeSeg clothes and `>= 50 %` AnimeSeg skin
+    (`c1cd1d` p10 right back: `skin=72 %, cl=0 %`) no longer cuts a rectangular wall across a bare
+    torso connected to a bare/censor seed (`c1cd1d` p10 hint `15.97 % → 19.23 %`; `0.00 %` diff on
+    all clothed controls `a50b88` p5/p10 and `604df0` p35/p50). `shld` still never seeds skin on
+    its own.
+  - **PR #159 (`clothes.py` — 2-means grayscale CCIP split for single-cover archives):**
+    When only 1 character appears on the covers (`len(ids) == 1`), `hair.assign` had `margin =
+    inf` and assigned 92.8 % of heads on `aab768` (tripping `MAX_SHARE = 0.7` and turning
+    `clothes.py` off), while gray-to-color domain bias missed all 3 heads on `c1cd1d` `p48`.
+    `_single_cover_targets()` splits unit grayscale page features into 2 clusters (requiring min
+    share `>= 15 %`, center cosine `<= 0.85`, cover-sim gap `>= 0.04`) and passes
+    `[cover_cluster, other_cluster]` to `assign()`. On `aab768`: `cos=0.703, gap=0.108`, assigned
+    `92.8 % → 50.0 %`, **0/6 male heads** on `p14`/`p21` assigned; on `c1cd1d`: `cos=0.216,
+    gap=0.293`, assigned `44.6 %`, fixing `p12` & `p48`; on `07c0d6`: `cos=0.439, gap=0.229`,
+    assigned `38.7 %` (0 FP).
+  - **Probed & deliberately kept strict (no-regression guards):**
+    - `07c0d6` p50 (`penis` only) & p79 (`hip` only): both AnimeSeg (`0.0 %` skin) and `anime-seg`
+      (`character_mask = 0.00`) emit zero signal on disembodied crotch close-ups, so luminance-
+      filtering `guard_cool_colors` cannot reach them (and `07c0d6` p14's teal apron sits at
+      `Y = 210`).
+    - `09f31d` p38 bare `belly` (`skin=55 %, cl=0 %`) vs `604df0` p50 beige bra (`bust`, `skin=80 %,
+      cl=0 %`): cannot blindly drop `bust`/`belly` from `COVERED` without risking bras/white tops.
+    - `c1cd1d` screentone close-ups (`p32/37/48/96`, `tone 104–186`) vs `09f31d` tanned man
+      (`tone 114–157`): on `09f31d`, the tanned man hits `0.852` cosine similarity to the
+      black-haired husband's `gray_proto`, proving `tone_range` must stay strict in `hair.py`.
+    - `c1cd1d` `p13/17/29` (`gray = 175`), `07c0d6` cafe apron, `2b9fce` white bikini: confirmed
+      different/neutral garments from the cover outfit, so garment drift demoted from High → Medium.
+  - **Live verification on Space `7650f86f` (`231.8 s` Hub quota total across 3 end-to-end Worker
+    jobs, 72 grayscale pages, all 3 temp jobs deleted via `/job_action`, 0 GCS leftovers):**
+    - `09f31d` slice (24 gray + 2 covers, `75.0 s` Hub drop): `p13, p19, p20, p24, p28, p35, p41,
+      p54` silver-white hair → **exact golden blonde** (0 face bleed, 0 regressions).
+    - `aab768` slice (24 gray + 1 cover, `77.5 s` Hub drop): `p15, p16, p18, p19` faded aprons →
+      **cover green**; `p14` & `p21` man in glasses **100 % untouched**; `p27, p31, p48` nude skin
+      warm peach (`p45` coat stayed neutral gray); 0 regressions.
+    - `c1cd1d` slice (24 gray + 1 cover, `79.3 s` Hub drop): `p10` right back/shoulder seam
+      completely smooth warm skin (note: unhinted left arm under clothed `shld` `cl=37 %` drifted
+      slightly lavender on this run); `p12` & `p48` red-orange/brown dress → **cover purple** (man
+      100 % untouched); `p56` sky-blue chest patch confirmed fixed live; 0 regressions.
   - **Rejected CPU swaps:**
     - `AnimeSeg v4` (`anime_seg_mask2former_v4.safetensors`, Swin-L): faster on PyTorch CPU
       (9.6 vs 17.0 s/page on 2 vCPU) but worse on grayscale skin (`netorase_p010` 100 % blank
