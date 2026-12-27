@@ -1027,6 +1027,63 @@ Read the part you need before a quality change or experiment, and add new findin
         peach), `39a28e` (`0b721a`) `p28` (pale-blue bare butt → warm peach), and warmed `a1d89b`
         (`f97957`) `p24` belly/hips; 0 regressions (`432f8b` clothed-sex controls `p22/23/24/28`:
         0 hits).
+- **2026-12-27 High #1–#3 fix run & live retest — PRs #150–#155 (Space `48b1e98d`, 0 extra GPU/page):**
+  Following the 17-archive Dec 26–27 audit (PR #149), 0-GPU `/skin_hint_inputs` & `/identity_inputs`
+  probes identified 6 root-cause code bugs across all 3 High issues:
+  - **PR #150 (`postprocess.py`, `jobs.py`, `probe.py` — protect hinted bare skin from `paper_margin_mask`):**
+    Open-panel white-drawn bodies connected to the page margin were erased back to pure paper-white
+    by `paper_margin_mask` (`cdcbd9` p83: erased 83.8 % of hinted skin / 69.3 % of AnimeSeg skin;
+    p98: 14.5 % / 19.4 %). Passing each page's RGBA `skin_hint` (`protect_hint`) into
+    `restore_original_detail` protects hinted skin while keeping margins and gutters crisp white.
+  - **PR #151 (`skin_hints.py` — warm-skin ramp guard):**
+    Night-lit or cool/lavender-lit covers injected non-warm chroma into `skin_color` and
+    `reference_ramp` (`cdcbd9` night cover: `flat=(6.0, 1.0)` and ramp bands 3–6 `(5..6, 0..4)`;
+    `604df0` band 2 `(-4, 4)`; `09f31d` bands 0–6 `(-2..-3, 15..19)`). Added
+    `is_natural_skin_chroma` (`Cb <= -5.0` and `Cr >= 8.0`) so non-warm cover bands fall back to
+    `POOL_RAMP` / `POOL_CHROMA`.
+  - **PR #152 (`postprocess.py`, `jobs.py`, `probe.py` — mid-confidence cool guard + hinted-skin guard):**
+    Mapped `guard_cool_colors` character mask via `smoothstep(0.15, 0.50)` so mid-confidence
+    character pixels (`0.55`, e.g. `4e07d1` p148) get full pull instead of bouncing back after
+    `_enhance`; added `guard_hinted_skin` to pull cool/blue/cyan/green patches inside warm
+    bare-skin hints back to the hint's chroma even when the cover has blue/purple clothing
+    (`c1cd1d` p56 sky-blue chest patch: 98 % inside hint; 0.000 % false positives on clean pages).
+  - **PR #153 (`clothes.py` — shifted garment profile reset + below-head `SEG_HAIR` recovery):**
+    (1) `calibrate()` now resets `g.profile` to `g.chroma` when a garment's page gray shifts
+    outside its cover luma range (Shinkansen's navy dress at cover luma 43–81 shifted to gray
+    127–167 and read stale highlight band `(10, -1)`, painting fixed dresses gray instead of navy
+    `(14, -10)`); (2) `page_fixes` promotes below-head `SEG_HAIR` pixels matching a distinct-tone
+    anchor garment (`>= 50` gray from `hair_tone`, `>= 30` from `face_tone`) to `SEG_CLOTHES`
+    (`604df0` p22 olive-brown dress had 28.9k px labeled `SEG_HAIR` at gray 154 vs black hair at
+    12; `p35` gray object and `p50` beige bra untouched).
+  - **PR #154 (`clothes.py`, `hair.py` — same-page cover merges, per-character assign, bimodal blond `fix_region`):**
+    (1) `group_covers(features, ref_pages)` never merges two cover heads on the same reference page
+    (on `cdcbd9` Gitei's night-lit cover, overlapping Yuji+Woman crops scored `0.8724 >= 0.75` and
+    collapsed both leads into `[0, 0]`, giving Yuji `0` heads); (2) `assign()` computes each
+    character's 95th-percentile threshold over heads closest to that character instead of all heads
+    (on Gitei's 288 labeled heads: Yuji `0 → 48 Y` at `94.1 %` precision, `W↔Y` errors halved
+    `10 → 5`, `H` collisions `4/19`); (3) `fix_region()` includes both modes for bimodal
+    black-inked light hair (`>= 25 % < 60` and `>= 25 % >= 180`), fixing median-in-middle drops
+    (`cdcbd9` p68:0 bright strands `90 → 37,798 px`; p23:2 `98 → 8,738 px`).
+  - **PR #155 (`hair.py` — grayscale CCIP centroid for turned black-cover heads):**
+    Turned/upside-down heads of a black-haired cover character (`fce53c` p4–41: `own 0.48–0.62 <
+    hi_sim=0.63`) sit at `0.84–0.92` cosine similarity to the unit centroid of her confirmed
+    (`own >= hi_sim`) grayscale heads, while other characters sit `<= 0.75` (`b63ac2` second wife:
+    `0.71–0.75`). Confirming at `BLACK_PROTO_SIM = 0.80` with `>= 0.08` margin over other
+    prototypes added `+19` drifted heroine heads on `fce53c` with `0` false positives on `b63ac2`.
+  - **Live verification on Space `48b1e98d` (`308.2 s` Hub quota total: `31.1 s` `/colorize_pages`
+    + `277.1 s` 3 Worker jobs, all 3 temp jobs deleted via `/job_action`, 0 GCS leftovers):**
+    - High #1 `/colorize_pages` (4 pages): `cdcbd9` p83 dead-white breasts/torso → seamless warm
+      peach (margins crisp white); `cdcbd9` p98 white thigh & blue mosaic smear → warm peach;
+      `c1cd1d` p56 sky-blue chest patch → warm tan (purple shirt untouched); `4e07d1` p148 top edge
+      muted (lower half confirmed ripped denim shorts).
+    - Full `fce53c` Worker job (40 gray + 1 cover, `122.5 s` GPU): `p7` (2/4 heads), `p11`, `p23`,
+      `p24` (upside-down electric teal), `p29`, `p41` all fixed to glossy cover black; 0 regressions.
+    - `cdcbd9` Worker slice (24 gray + 1 cover, `77.8 s` GPU): `p23` bottom-middle, `p68` bottom-
+      left close-up, and `p89` bottom-left Yuji blue/gray hair → exact warm blond; `p83` breasts/
+      torso → warm peach + hair → glossy black; 0 regressions.
+    - `604df0` Worker slice (17 gray + 3 covers, `54.5 s` GPU): `p22` top-panel olive-brown dress
+      → rich cover navy; `p8` bottom-right gray dress → rich cover navy; `p35` gray object and
+      `p50` beige bra 100 % untouched; 0 regressions.
   - **Rejected CPU swaps:**
     - `AnimeSeg v4` (`anime_seg_mask2former_v4.safetensors`, Swin-L): faster on PyTorch CPU
       (9.6 vs 17.0 s/page on 2 vCPU) but worse on grayscale skin (`netorase_p010` 100 % blank
