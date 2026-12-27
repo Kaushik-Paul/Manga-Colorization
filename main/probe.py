@@ -22,6 +22,7 @@ from main.colorizer.postprocess import (
     composite_passes,
     enhance_color,
     guard_cool_colors,
+    guard_hinted_skin,
     reference_palette,
     restore_original_detail,
 )
@@ -183,6 +184,8 @@ def colorize_pages(
             t = time.perf_counter()
             image, info["palette_guard_fraction"] = guard_cool_colors(image, palette, lambda im: _segmenter().mask(im))
             timings["palette_guard_cpu"] = round(time.perf_counter() - t, 3)
+        if palette_guard and hint is not None:
+            image, info["skin_guard_fraction"] = guard_hinted_skin(image, hint)
         raw_path = out_dir / f"{stem}.png"
         enhance_color(image, enhance).save(raw_path)
         files.append(str(raw_path))

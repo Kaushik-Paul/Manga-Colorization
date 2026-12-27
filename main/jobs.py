@@ -47,6 +47,7 @@ from main.colorizer.postprocess import (
     DEFAULT_PRESET,
     PRESETS,
     guard_cool_colors,
+    guard_hinted_skin,
     reference_palette,
     restore_original_detail,
 )
@@ -1153,7 +1154,12 @@ class Worker:
         else:
             hints = prepared.hints or [None] * len(prepared.sources)
             outputs = [
-                restore_original_detail(src, self._guard(img, palette), enhance, protect_hint=hint)
+                restore_original_detail(
+                    src,
+                    self._guard(img, palette, hint if job.options.palette_guard else None),
+                    enhance,
+                    protect_hint=hint,
+                )
                 for src, img, hint in zip(prepared.sources, raw_images, hints, strict=True)
             ]
         self._save_chunk(job, first, prepared.entries, outputs, taken)
@@ -1171,15 +1177,21 @@ class Worker:
         if self.on_progress:
             self.on_progress(updated)
 
-    def _guard(self, image: Image.Image, palette: np.ndarray | None) -> Image.Image:
-        """Palette guard (CPU only); a failure leaves the page as the model colored it."""
-        if palette is None or self.character_mask is None:
-            return image
-        try:
-            return guard_cool_colors(image, palette, self.character_mask)[0]
-        except Exception as exc:
-            log.warning("Palette guard skipped: %s", exc)
-            return image
+    def _guard(
+        self, image: Image.Image, palette: np.ndarray | None, hint: Image.Image | None = None
+    ) -> Image.Image:
+        """Palette and hinted-skin cool guard (CPU only); a failure leaves the page as colored."""
+        if palette is not None and self.character_mask is not None:
+            try:
+                image = guard_cool_colors(image, palette, self.character_mask)[0]
+            except Exception as exc:
+                log.warning("Palette guard skipped: %s", exc)
+        if hint is not None:
+            try:
+                image = guard_hinted_skin(image, hint)[0]
+            except Exception as exc:
+                log.warning("Hinted-skin guard skipped: %s", exc)
+        return image
 
     def _guard_chunk0(
         self,
