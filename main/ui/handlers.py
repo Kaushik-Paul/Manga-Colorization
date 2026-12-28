@@ -91,21 +91,47 @@ class Services:
     colab_breaker: Any = None
 
 
+def validate_upload_name(name: str | None) -> str:
+    """Validate an uploaded archive's original basename (`FileData.orig_name`).
+
+    Missing metadata is rejected explicitly instead of falling back to Gradio's sanitized cache
+    basename. Path separators, traversal segments, control characters and oversized names are
+    rejected rather than stripped. Literal characters (including `%20`, brackets, spaces and
+    unicode) are kept verbatim without decoding or inference.
+    """
+    if not isinstance(name, str) or not name or not name.strip():
+        raise ValueError("Missing original filename metadata (orig_name).")
+    return storage_mod.check_file_name(name)
+
+
+def _escape_markdown(text: str) -> str:
+    """Escape HTML and Markdown metacharacters so filenames render verbatim inside gr.Markdown."""
+    escaped = html.escape(text, quote=True)
+    for ch in ("\\", "*", "_", "[", "]", "`", "~", "(", ")"):
+        escaped = escaped.replace(ch, f"\\{ch}")
+    return escaped
+
+
 def keep_original_name(component: gr.File) -> gr.File:
     """Gradio strips characters like [ ] from uploaded files' paths; the browser still reports
-    the real name in FileData.orig_name. Hand handlers (path, original name) pairs instead."""
+    the real name in FileData.orig_name. Hand handlers `(path, orig_name)` pairs in input order,
+    leaving `orig_name` raw (or `None` if missing) so handlers validate and reject missing
+    metadata or unsafe paths explicitly instead of falling back to the sanitized cache basename."""
     base = component.preprocess
 
     def preprocess(payload):
         result = base(payload)
         if payload is None or result is None:
             return result
-        datas = list(payload.root) if isinstance(payload, ListFiles) else [payload]
+        if isinstance(payload, ListFiles):
+            datas = [payload.root[0]] if component.file_count == "single" and payload.root else list(payload.root)
+        else:
+            datas = [payload]
         paths = result if isinstance(result, list) else [result]
-        pairs = []
+        pairs: list[tuple[str, str | None]] = []
         for data, path in zip(datas, paths, strict=True):
-            name = (data.orig_name if isinstance(data, FileData) else None) or Path(str(path)).name
-            pairs.append((str(path), Path(name).name))  # browsers send a base name; be safe anyway
+            orig_name = data.orig_name if isinstance(data, FileData) else None
+            pairs.append((str(path), orig_name))
         return pairs
 
     component.preprocess = preprocess
@@ -339,15 +365,23 @@ class Handlers:
             return gr.update(value="", visible=False)
         lines = []
         quota = self.s.quota.snapshot(max_age=300)
-        for path, name in files:
+        for idx, (path, raw_name) in enumerate(files, start=1):
+            try:
+                name = validate_upload_name(raw_name)
+            except (ValueError, storage_mod.StorageError) as exc:
+                has_name = isinstance(raw_name, str) and bool(raw_name.strip())
+                label = _escape_markdown(raw_name) if has_name else f"Upload #{idx}"
+                lines.append(f"**{label}** · {html.escape(str(exc))}")
+                continue
+            shown = _escape_markdown(name)
             try:
                 n = len(page_names(Path(path)))
                 calls = math.ceil(n / settings.max_pages_per_call)
                 est = calls * (settings.max_pages_per_call * 2.9 + 1.5) / 60
                 left = f" (of {quota.left_s / 60:.1f} min left today)" if quota else ""
-                lines.append(f"**{name}** · {n} pages · about {est:.1f} GPU min{left}")
+                lines.append(f"**{shown}** · {n} pages · about {est:.1f} GPU min{left}")
             except (ArchiveError, zipfile.BadZipFile, OSError):
-                lines.append(f"**{name}** · not a readable ZIP/CBZ archive")
+                lines.append(f"**{shown}** · not a readable ZIP/CBZ archive")
         return gr.update(value="\n\n".join(lines), visible=True)
 
     def start(self, files, preset_label: str, variety: bool, chain: bool, token: str | None):
@@ -357,20 +391,54 @@ class Handlers:
             raise gr.Error("Choose a ZIP or CBZ archive first.")
         options = JobOptions(color_preset=PRESET_LABELS.get(preset_label, "subtle"), background_variety=variety,
                              chain=chain)  # fmt: skip
-        queued, problems = [], []
-        for path, name in files:
-            try:
-                self.s.store.create(Path(path), name, options)
-                queued.append(name)
-            except (ArchiveError, ValueError, storage_mod.StorageError) as exc:
-                problems.append(f"{name}: {exc}")
-            finally:
-                Path(path).unlink(missing_ok=True)  # don't leave the upload in Gradio's cache
+        accepted: list[dict[str, Any]] = []
+        rejected: list[dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
+        problems: list[str] = []
+        cleanup_paths: list[Path] = []
+        try:
+            for index, (path_str, raw_name) in enumerate(files):
+                path = Path(path_str)
+                cleanup_paths.append(path)
+                try:
+                    name = validate_upload_name(raw_name)
+                    job = self.s.store.create(path, name, options)
+                    entry: dict[str, Any] = {
+                        "index": index,
+                        "status": "accepted",
+                        "name": job.name,
+                        "download_name": storage_mod.colored_name(job.name),
+                        "job_id": job.id,
+                    }
+                    accepted.append(entry)
+                    results.append(entry)
+                except (ArchiveError, ValueError, storage_mod.StorageError, OSError) as exc:
+                    reason = str(exc)
+                    reported_name = raw_name if isinstance(raw_name, str) and raw_name.strip() else None
+                    entry = {
+                        "index": index,
+                        "status": "rejected",
+                        "name": reported_name,
+                        "reason": reason,
+                    }
+                    rejected.append(entry)
+                    results.append(entry)
+                    label = reported_name if reported_name is not None else f"Upload #{index + 1}"
+                    problems.append(f"{label}: {reason}")
+        finally:
+            for path in dict.fromkeys(cleanup_paths):
+                path.unlink(missing_ok=True)  # don't leave uploads in Gradio's cache
         for p in problems:
             gr.Warning(p)
-        if queued:
-            gr.Info(f"Queued {len(queued)} archive{'s' if len(queued) > 1 else ''}. You can close this tab.")
-        return None, gr.update(value="", visible=False)
+        if accepted:
+            gr.Info(f"Queued {len(accepted)} archive{'s' if len(accepted) > 1 else ''}. You can close this tab.")
+        receipt = {
+            "schema_version": 1,
+            "accepted": accepted,
+            "rejected": rejected,
+            "results": results,
+        }
+        return None, gr.update(value="", visible=False), receipt
 
     def job_action(self, command: str, token: str | None, selected: str | None):
         """Buttons on job cards: '<action>:<job id>:<timestamp>' from the page script."""
