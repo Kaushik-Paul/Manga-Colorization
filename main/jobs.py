@@ -365,6 +365,7 @@ class JobStore:
         self.storage = storage
         self.layout = Layout(storage.prefix)
         self._jobs: dict[str, Job] = {}
+        self._reserved: set[str] = set()
         self._lock = threading.RLock()
         self._cancel: set[str] = set()
         self.wakeup = threading.Event()
@@ -415,13 +416,22 @@ class JobStore:
         pages = read_pages(upload)  # raises ArchiveError for unsafe or oversized archives
         if not pages:
             raise ValueError("No images (.png, .jpg, .jpeg, .webp) found in the archive.")
-        job = Job(id=new_job_id(), name=name, size_bytes=upload.stat().st_size, created=time.time(), options=options)
-        job.total_pages = len(pages)
-        job.updated = job.created
-        self.storage.upload_file(self.layout.raw(job.id, name), upload, "application/zip")
-        write_json(self.storage, self.layout.job(job.id), job.to_dict())
         with self._lock:
-            self._jobs[job.id] = job
+            job_id = new_job_id()
+            while job_id in self._jobs or job_id in self._reserved:
+                job_id = new_job_id()
+            self._reserved.add(job_id)
+        try:
+            job = Job(id=job_id, name=name, size_bytes=upload.stat().st_size, created=time.time(), options=options)
+            job.total_pages = len(pages)
+            job.updated = job.created
+            self.storage.upload_file(self.layout.raw(job.id, name), upload, "application/zip")
+            write_json(self.storage, self.layout.job(job.id), job.to_dict())
+            with self._lock:
+                self._jobs[job.id] = job
+        finally:
+            with self._lock:
+                self._reserved.discard(job_id)
         self.wakeup.set()
         return Job.from_dict(job.to_dict())
 

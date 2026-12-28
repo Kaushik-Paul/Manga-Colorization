@@ -19,6 +19,8 @@ ODD_NAMES = [
     "(C99) [Circle (Author)] Title! #1 ~Extra~ (Eng) {Group}.cbz",
     "日本語のタイトル 第1話.cbz",
     "Ünïcødé & 'quotes' \"double\".zip",
+    "[Studio] 日本語 — A’s & B 100%20.zip",
+    "[Studio] 日本語 — A’s & B 100%20.cbz",
 ]
 
 
@@ -68,6 +70,8 @@ def test_brackets_survive_in_ascii_fallback():
         ("archive", "archive (colored)"),
         (".cbz", ".cbz (colored)"),
         ("Title (colored).cbz", "Title (colored).cbz"),
+        ("[Studio] 日本語 — A’s & B 100%20.zip", "[Studio] 日本語 — A’s & B 100%20 (colored).zip"),
+        ("[Studio] 日本語 — A’s & B 100%20.cbz", "[Studio] 日本語 — A’s & B 100%20 (colored).cbz"),
     ],
 )
 def test_colored_name(name, expected):

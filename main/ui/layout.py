@@ -127,6 +127,8 @@ def build_ui(services: Services, register_apis: Callable[[], None] | None = None
             # Job-card buttons (HTML) talk to these through the page script in assets.HEAD.
             action_box = gr.Textbox(elem_id="mc-action", elem_classes="mc-hidden", show_label=False)
             action_btn = gr.Button(elem_id="mc-action-go", elem_classes="mc-hidden")
+            # Machine-readable receipt from `start` (per-archive accepted job_id or rejection reason).
+            start_receipt = gr.JSON(value=None, elem_id="mc-start-receipt", elem_classes="mc-hidden", show_label=False)
 
         view_outputs = [login_view, app_view, timer, login_error]
         refresh_io = dict(inputs=[session, selected, last_sig], outputs=[jobs_html, stats, last_sig])
@@ -142,7 +144,7 @@ def build_ui(services: Services, register_apis: Callable[[], None] | None = None
             h.describe_uploads, inputs=[uploads, session], outputs=upload_info, queue=False, show_progress="hidden"
         )
         start_btn.click(
-            h.start, inputs=[uploads, preset, variety, chain, session], outputs=[uploads, upload_info],
+            h.start, inputs=[uploads, preset, variety, chain, session], outputs=[uploads, upload_info, start_receipt],
             concurrency_limit=2,
         ).then(h.refresh, **refresh_io)  # fmt: skip
         action_btn.click(
