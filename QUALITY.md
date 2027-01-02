@@ -1332,6 +1332,47 @@ Read the part you need before a quality change or experiment, and add new findin
     `604df0 p8`), Japanese SFX (`c1cd1d p60`), and fine hatching/screentones (`c1cd1d p12/p60`,
     `604df0 p8/p50`, `fce53c p10`, `09f31d p13`) showed `1×` and `2×` are visually indistinguishable.
     Skipped temporary lossless intermediates (no visible damage to justify disk/CPU/resume overhead).
+- **Round 6 — Uncensored genital/pubic hints (`yolov8m_pp13`) + `hip` overlap promotion & bucket re-audit (2027-01-02, PR #176, Space `940c1927`, `259.6 s` Hub quota total):**
+  - Discovered `yolov8m_pp13` inside the already-permitted `deepghs/booru_yolo` repo (same MIT
+    author permission as `yolov8s_aa11`; classes `pns`, `spr`, `ptr`, `fng`, `cun`, `pzu`, `hjb`,
+    `orl`, `trb`). Probed on a temporary private free-CPU scratch Space (deleted when done) across
+    17 uncensored/pubic/penis watchlist pages and 11 strictly clothed controls: `0/11` false
+    positives on clothed controls even at `conf = 0.20`, `0.67 s/page` for 1 full-page view and
+    `1.90 s/page` for 3 views on 2 vCPU.
+  - **PR #176 (`main/colorizer/skin_hints.py`, `tests/test_skin_hints.py`, `README.md`):**
+    1. Added lazy `SkinHinter.pp_boxes` running 1 full-page view by default and adding the 2 crop
+       views only when an existing bare/pose/censor/nipple/`pp13` signal is present.
+    2. Extended `censor_skin_mask` to hint tight anatomical `pns` (`>= 0.33`, `>= 0.40` near heads)
+       and `spr` (`>= 0.45`) boxes with a shaded-organ speech-bubble guard (`blur < 248` when inner
+       median `< 230`), keeping overlapping speech bubbles (`604df0` `p61`) pure white.
+    3. Added panel-clipped, margin/head/clothes/aspect-guarded `pp_hair_mask` for uncensored pubic
+       hair inside or directly above `spr`/`ptr`/`fng`/`cun` and non-head `pns` boxes.
+    4. Added `"hip"` to `CENSOR_COVERED_PROMOTE` and included `pp13` explicit boxes (`>= 0.35`) in
+       `bare_boxes` overlap promotion (`07c0d6` `p78` bare hip overlapping `pussy`, `11597e` `p6`
+       `jackx` overlapping `spr`).
+  - **Offline probes kept unchanged:** `4e07d1` `p85` tilted blue head sits at `sim = 0.57–0.635`
+    within its own chapter (`p78–92`), only `0.043` above the man (`0.527`), so lowering
+    `LOCAL_SIM` was rejected; `a310f8` `p61` `class 11` shares gray 250 with speech bubbles;
+    `07c0d6` `p79` cover has cyan cluster `(+9.0, -8.9)` within dist `6.1` and only standalone `hip`
+    boxes (`hip` also fires on clothed skirts like `604df0` `p26`); `604df0` `p26` top panel is
+    headless (head cropped above `y=0`).
+  - **Live verification on Space `940c1927` (`259.6 s` Hub quota total, 0 regressions; temp Worker
+    job `20270102-134313-0c1589` deleted via `/job_action`, 0 GCS leftovers):**
+    - `/colorize_pages` (`47.4 s` Hub quota): `604df0` `p61` concrete-gray penis → warm natural
+      skin (speech bubble 100 % pure white), `p43` sky-blue vulva → warm peach & red pubic hair →
+      dark neutral, `p44` bright blood-red pubic hair → clean dark neutral, `p63` gray vulva → warm
+      flesh, `p22` control clean; `df4a4c` `p44` top-left & top-right red pubic hair → clean dark
+      neutral (`p30` control clean); `11597e` `p6` bottom-left pubic hair → dark neutral; `07c0d6`
+      `p78` bare hip → smooth warm peach.
+    - Full 69-page live Worker re-conversion of `604df0` (`212.15 s` Hub quota, `191.7 s` GPU,
+      `509.6 s` wall = `7.72 s/gray page`, `3.21 s/page` Hub GPU): visual audit of all 69 pages
+      confirmed `p61/p43/p44/p47/p63` fixes, `p8/p11/p22` navy dress, 69/69 jet-black hair, and
+      0 regressions; remaining misses logged (`p41` `ptr 0.208 < 0.30`, `p32`/`p38`/`p66` dark or
+      foreshortened angles, `p64` blue tip above ellipse + neutral-gray nipples, `p68` sparse hair).
+    - Audited 10 additional GCS archives (`f2ddb0`, `a54a1e`, `bfd302`, `0a4d38`, `a50b88`,
+      `fb5af9`, `1dede9`, `27a600`, `7382f7`, `588ae0`), logging decensored `1dede9` (`p150` red
+      penises, `p45` gray-blue penis, `p115`/`p164` red pubic hair, pre-PR #176) and `7382f7`
+      `p105` non-cover pants drift in `FUTURE_FIXES.md`.
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
