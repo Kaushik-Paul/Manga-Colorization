@@ -51,6 +51,7 @@ DEFAULT_PRESET = "subtle"
 _NEUTRAL_CHROMA = 4.0  # below this (YCbCr units) a pixel counts as gray/white/black
 _COLORED_CHROMA = 12.0  # above this the full effect applies
 _FULL_CHROMA = 90.0  # roughly a strongly saturated color
+_GAMUT_LUMA_PULL = 0.35  # share of bright RGB overflow absorbed by pulling Y toward model_low before scaling chroma
 _PAPER_WHITE = 245  # source grayscale >= this counts as pure white paper (margins, gutters)
 _PAPER_EDGE_SINGLE = 0.50  # a border component spanning >= 50 % of one edge is a page margin
 _PAPER_EDGE_HIT = 0.05  # share of an edge needed to count as touching that edge
@@ -106,9 +107,31 @@ def _ycbcr(img: Image.Image) -> np.ndarray:
     return np.asarray(img.convert("RGB").convert("YCbCr"), dtype=np.float32)
 
 
-def _to_rgb(ycc: np.ndarray) -> Image.Image:
-    arr = np.ascontiguousarray(np.clip(ycc + 0.5, 0, 255).astype(np.uint8))
-    return Image.frombytes("YCbCr", (arr.shape[1], arr.shape[0]), arr.tobytes()).convert("RGB")
+def _to_rgb(ycc: np.ndarray, y_floor: np.ndarray | None = None) -> Image.Image:
+    """Convert float YCbCr to RGB while preserving hue on out-of-gamut pixels.
+
+    Independent per-channel clamping clips R at 255 on white-drawn skin and fluids (Y >= 240)
+    with warm peach chroma while leaving G and B unclamped, rotating peach ~15-20 deg into
+    neon lemon-yellow. When `y_floor` (the model's low-frequency luma) is given, up to
+    `_GAMUT_LUMA_PULL` of any bright overflow lowers Y (never below `y_floor`) so white-drawn
+    skin stays warm; any remaining overflow scales (Cb, Cr) uniformly so all three channels
+    fit inside [0, 255] with the original hue intact."""
+    y = ycc[..., 0]
+    cb = ycc[..., 1] - 128.0
+    cr = ycc[..., 2] - 128.0
+    dr = 1.402 * cr
+    dg = -0.344136 * cb - 0.714136 * cr
+    db = 1.772 * cb
+    hi = np.maximum(np.maximum(dr, dg), np.maximum(db, 0.0))
+    lo = np.minimum(np.minimum(dr, dg), np.minimum(db, 0.0))
+    if y_floor is not None:
+        overflow = np.maximum(0.0, y + hi - 255.0)
+        y = np.maximum(y - _GAMUT_LUMA_PULL * overflow, np.minimum(y, y_floor))
+    s_hi = np.where(hi > 1e-4, np.clip((255.0 - y) / np.maximum(hi, 1e-4), 0.0, 1.0), 1.0)
+    s_lo = np.where(lo < -1e-4, np.clip(y / np.maximum(-lo, 1e-4), 0.0, 1.0), 1.0)
+    s = np.minimum(s_hi, s_lo)
+    rgb = np.stack([y + s * dr, y + s * dg, y + s * db], axis=-1)
+    return Image.fromarray(np.ascontiguousarray(np.clip(rgb + 0.5, 0, 255).astype(np.uint8)))
 
 
 def _enhance(ycc: np.ndarray, opts: ColorEnhance) -> np.ndarray:
@@ -149,6 +172,7 @@ def restore_original_detail(
     ycc = _ycbcr(col)
     src_arr = np.asarray(src_l, dtype=np.float32)
     y = src_arr
+    model_low = None
     if opts.shading:
         # Low-frequency difference only: keeps source line/text detail, borrows model shading.
         blur = ImageFilter.GaussianBlur(radius=3)
@@ -177,7 +201,7 @@ def restore_original_detail(
             ycc[..., 0] = ycc[..., 0] * keep + src_arr * paper
             ycc[..., 1] = 128.0 + (ycc[..., 1] - 128.0) * keep
             ycc[..., 2] = 128.0 + (ycc[..., 2] - 128.0) * keep
-    return _to_rgb(_enhance(ycc, opts))
+    return _to_rgb(_enhance(ycc, opts), y_floor=model_low)
 
 
 def composite_passes(

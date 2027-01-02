@@ -174,3 +174,22 @@ def test_guard_hinted_skin_fixes_cool_patch_inside_warm_hint_only():
     warm = Image.new("RGB", (100, 100), (242, 198, 170))
     out_w, frac_w = guard_hinted_skin(warm, hint)
     assert frac_w == 0.0 and np.array_equal(np.asarray(out_w), np.asarray(warm))
+
+
+def test_restore_detail_preserves_hue_on_white_drawn_skin_and_fluids():
+    # White-drawn bare skin (src=255) colored warm peach (252, 224, 186 -> Y=228, Cb=-21, Cr=+17)
+    # previously clipped R at 255 and rotated ~15 deg into lemon-yellow (Cr/(-Cb) ~ 0.30).
+    src = Image.new("L", (40, 40), 255)
+    colored = Image.new("RGB", (40, 40), (252, 224, 186))
+    cb0, cr0 = _ycc(colored)
+    out = restore_original_detail(src, colored, PRESETS["subtle"], clean_margins=False)
+    cb1, cr1 = _ycc(out)
+    h0 = float(np.degrees(np.arctan2(cr0[20, 20], cb0[20, 20])))
+    h1 = float(np.degrees(np.arctan2(cr1[20, 20], cb1[20, 20])))
+    assert abs(h1 - h0) < 2.0  # hue preserved instead of rotating into yellow
+    assert cr1[20, 20] > 0.65 * (-cb1[20, 20])  # stays warm peach, not lemon-yellow
+    # Bright white fluid (model Y=246, mild warm cast) stays clean near-white instead of neon yellow.
+    fluid = Image.new("RGB", (40, 40), (255, 245, 218))
+    out_f = restore_original_detail(src, fluid, PRESETS["subtle"], clean_margins=False)
+    cb_f, cr_f = _ycc(out_f)
+    assert float(np.hypot(cb_f[20, 20], cr_f[20, 20])) < 14.0
