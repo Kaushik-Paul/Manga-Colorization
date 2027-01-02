@@ -1148,6 +1148,61 @@ Read the part you need before a quality change or experiment, and add new findin
     - `hand_detect_v1.0_s`, `censor_detect_v1.0_s`, `skytnt/anime-seg` `isnetis.onnx` are already
       the latest/largest weights; `wd-eva02-large-tagger-v3` and `pixai-tagger-v0.9-onnx` are ~3×
       heavier (1.2 GB).
+- **2027-01-02 High #1–#2 Round 3 fix run & live retest — PRs #162–#164 (Space `37d225b3`, 0 extra GPU/page):**
+  0-GPU `/skin_hint_inputs` (`a1d89b`, `07c0d6`, `a310f8`, `604df0`) and full-archive `/identity_inputs`
+  (`11597e`, `978031`, `09f31d`, `c1cd1d`) probes identified 3 remaining root-cause fixes across High #1 and #2:
+  - **PR #162 (`skin_hints.py` — hint `nipple_f` ellipses in `censor_skin_mask`):**
+    AnimeSeg labels shaded bare areolas/nipples as class 0 or class 11 (or `erode(skin, k)` carves
+    holes inside `boob` boxes), leaving unhinted spots Cobra painted gray-blue (`604df0` p64: 8
+    `nipple_f` boxes had `6–27 %` hint coverage; `a310f8` p27: `0 %`). Including `nipple_f >=
+    NIPPLE_SCORE (0.35)` (0 false positives on clothed controls) in `censor_skin_mask` raised offline
+    box hint coverage to `70–82 %` (`604df0` p64), `65 %` (`a310f8` p27), and `62–69 %` on missed
+    right nipples (`07c0d6` p25/p30).
+  - **PR #163 (`clothes.py` — merge repeated character thumbnails across promo reference pages):**
+    `group_covers` previously blocked all `p_old & p_new` merges, so promo/collage second references
+    showing multiple thumbnails of the primary cover lead (`978031` p81: 4 thumbnails matching `p1`
+    at `0.79–0.90` and each other at `0.76–0.87`) created 3 clone cover characters that stole 27
+    heroine heads (`46 → 80` assigned heads once merged). `group_covers` now blocks direct same-page
+    merges (preserving Gitei's overlapping-face guard) and blocks cross-page merges only when any
+    colliding same-page pair has `sim < MERGE`.
+  - **PR #164 (`hair.py` — non-black colored cover hair override & off-tone close-up margin):**
+    Added `cover_hair()` for unshared, non-black, clearly colored cover hair (`mag >= 10.0`) on
+    naturally-lit covers (`is_natural_skin_chroma`, automatically skipping night-lit Gitei `cdcbd9`
+    and purple-washed `09f31d` p69). When page consensus drifts far in hue (`>= 35°`) or washes out
+    (`< 40 %` chroma, `dist >= 16`), `plan()` overrides the profile with the cover's band-safe
+    profile and applies the same identity confirmation gates (`hi_sim` / `gray_protos` / confirmed
+    neighbors) as black cover hair. Off-tone close-ups (`c1cd1d` p16/21/24/32/37/48 drawn in light
+    screentone when small panels are solid black) also qualify when their grayscale prototype gap to
+    every other character (including the single-cover 2-means competitor) is `>= 0.25` (`c1cd1d`:
+    `0.37–0.55`; male friend: `−0.62`, 0 FP).
+    - Offline 0-GPU replay: `978031` `8h/7p → 65h/53p`; `11597e` `2h/2p → 83h/39p`; `c1cd1d` (48p
+      slice) `5h/4p → 73h/36p`; `09f31d` control `11h/10p → 11h/10p` (0 regressions).
+  - **Probed & confirmed detector-limited (no-regression guards kept):**
+    - `a1d89b` p23/24/29/32/34/38: AnimeSeg returns `98–100 %` background (`0 %` skin) and
+      `anime-seg` `0–4.6 %` on sketchy hatched art; `p38` bottom panel emits no `boob`/`nipple_f`.
+    - `a310f8` p61 male abs: `class 11` also labels all speech bubbles on the page, so flooding
+      `class 11` would tint speech bubbles peach.
+    - `09f31d` p1: all 4 hugging cover heads share AnimeSeg hair (`shared=True`); tanned man's
+      per-box cover hair `(-20, +17)` is warm medium brown (matching his pages' hue).
+    - `c1cd1d` p96 tilted close-up: sits at `proto0 = 0.498 < 0.80` (kept out for safety).
+  - **Live verification on Space `37d225b3` (`314.9 s` Hub quota total: `11.9 s` `/colorize_pages` +
+    `303.0 s` across 3 end-to-end Worker jobs, 92 grayscale pages, all 3 temp jobs deleted via
+    `/job_action`, 0 GCS leftovers):**
+    - `604df0` p50 + p64 (`/colorize_pages`, `skin_hints=True`, `9.5 s` GPU fn / `11.9 s` Hub drop):
+      `p50` clothed bra control 100 % clean; `p64` bottom-panel nipples warm peach-pink, top-panel
+      nipples shifted from gray-blue to clean neutral gray (50×70 px dark-screentone nipples stay
+      low-chroma at 1/8 hint grid).
+    - `11597e` FULL archive (42 gray + 1 cover, `117.3 s` GPU fn / `137.9 s` Hub drop): `p16, p17,
+      p35, p39, p40` patchy black/blue hair → **uniform cover indigo-navy**; father/men 100 %
+      untouched; 0 regressions.
+    - `978031` slice (24 gray + 2 refs `p1, p81`, `82.5 s` GPU fn / `87.5 s` Hub drop): `p13, p20,
+      p44, p55, p65` brown hair → **exact cover purple** (`p81` promo collage merged cleanly;
+      boyfriend 100 % untouched; minor turned profile on `p44` middle-left stayed brown); 0
+      regressions.
+    - `c1cd1d` slice (24 gray + 1 cover, `72.3 s` GPU fn / `77.6 s` Hub drop): `p10` smooth bare
+      shoulder, `p12` purple sweater + deep purple hair, `p24, p32, p37, p48` light-screentone
+      close-ups brown/mauve → **exact cover lavender-purple**; man 100 % untouched (note: `p48`
+      right skirt stayed coral-orange on this 24p slice); 0 hair regressions.
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
