@@ -193,3 +193,26 @@ def test_restore_detail_preserves_hue_on_white_drawn_skin_and_fluids():
     out_f = restore_original_detail(src, fluid, PRESETS["subtle"], clean_margins=False)
     cb_f, cr_f = _ycc(out_f)
     assert float(np.hypot(cb_f[20, 20], cr_f[20, 20])) < 14.0
+
+
+def test_yellow_green_guard_fixes_chartreuse_skin_and_keeps_golden_blonde():
+    palette = reference_palette([_cover()])
+    # Neon yellow-green hand (e.g. 4e07d1 p73: RGB ~(232, 238, 175) -> Cb=-27, Cr=+2) moves to warm peach.
+    chartreuse = Image.new("RGB", (60, 60), (232, 238, 175))
+    out, frac = guard_cool_colors(chartreuse, palette, lambda im: np.ones((im.height, im.width)))
+    assert frac > 0.9
+    _, cr1 = _ycc(out)
+    assert cr1[30, 30] > 12.0
+
+    # Golden blonde hair (09f31d p13: RGB ~(250, 230, 145) -> Cb=-38, Cr=+13) stays untouched.
+    blonde = Image.new("RGB", (60, 60), (250, 230, 145))
+    out_b, frac_b = guard_cool_colors(blonde, palette, lambda im: np.ones((im.height, im.width)))
+    assert frac_b == 0.0 and out_b is blonde
+
+    # Inside a warm skin hint, neon yellow-green is pulled to warm peach while healthy tan skin stays put.
+    hint = Image.new("RGBA", (60, 60), (240, 195, 165, 255))
+    out_h, frac_h = guard_hinted_skin(chartreuse, hint)
+    assert frac_h > 0.9 and _ycc(out_h)[1][30, 30] > 12.0
+    tan = Image.new("RGB", (60, 60), (240, 210, 165))
+    out_t, frac_t = guard_hinted_skin(tan, hint)
+    assert frac_t == 0.0 and np.array_equal(np.asarray(out_t), np.asarray(tan))

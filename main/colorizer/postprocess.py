@@ -262,7 +262,11 @@ def reference_palette(
         if done:
             break
     shares = np.bincount(label, minlength=len(centers)) / len(pts)
-    is_cool = (centers[:, 1] < -2.0) | ((centers[:, 0] > 6.0) & (centers[:, 1] < 6.0))
+    is_cool = (
+        (centers[:, 1] < -2.0)
+        | ((centers[:, 0] > 6.0) & (centers[:, 1] < 6.0))
+        | ((centers[:, 0] < -12.0) & (centers[:, 1] < 6.0) & (centers[:, 1] < 0.30 * (-centers[:, 0])))
+    )
     need = np.where(is_cool, cool_min_share, _PALETTE_MIN_SHARE)
     kept = centers[shares >= need]
     return (kept if len(kept) else centers).astype(np.float32)
@@ -270,10 +274,11 @@ def reference_palette(
 
 def _cool_outliers(cb: np.ndarray, cr: np.ndarray, palette: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Per pixel: pull strength in [0, 1] and the chroma it is pulled to. Cool hues — green/cyan
-    (`Cr < -2`) and blue/cobalt/indigo (`Cb > 6` with `Cr < 6`) — far from every reference color
-    get pulled to the nearest reference color (pixels within `_GUARD_NEAR` have `t = 0` and never
-    move; stopping short at `_GUARD_NEAR` left cyan that `_enhance` re-amplified). Warm colors
-    (skin, brown/red/blond hair, pink/magenta) never move."""
+    (`Cr < -2`), blue/cobalt/indigo (`Cb > 6` with `Cr < 6`), and chartreuse/neon yellow-green
+    (`Cb < -10`, `Cr < 6`, `Cr < 0.32 * (-Cb)`) — far from every reference color get pulled to
+    the nearest reference color (pixels within `_GUARD_NEAR` have `t = 0` and never move;
+    stopping short at `_GUARD_NEAR` left cyan that `_enhance` re-amplified). Warm colors
+    (skin, brown/red/golden-blond hair with `Cr >= 6`, pink/magenta) never move."""
     c = np.stack([cb, cr], -1)
     d = np.linalg.norm(c[..., None, :] - palette, axis=-1)
     nearest = palette[d.argmin(-1)]
@@ -282,7 +287,13 @@ def _cool_outliers(cb: np.ndarray, cr: np.ndarray, palette: np.ndarray) -> tuple
     t *= np.clip((np.hypot(cb, cr) - _NEUTRAL_CHROMA) / 8.0, 0.0, 1.0)  # gray stays gray
     green_cyan = np.clip((-cr - 2.0) / 6.0, 0.0, 1.0)
     blue_indigo = np.clip((cb - 6.0) / 6.0, 0.0, 1.0) * np.clip((6.0 - cr) / 6.0, 0.0, 1.0)
-    t *= np.maximum(green_cyan, blue_indigo)
+    neg_cb = -cb
+    yellow_green = (
+        np.clip((neg_cb - 10.0) / 8.0, 0.0, 1.0)
+        * np.clip((6.0 - cr) / 6.0, 0.0, 1.0)
+        * np.clip((0.32 * neg_cb - cr) / np.maximum(0.16 * neg_cb, 3.0), 0.0, 1.0)
+    )
+    t *= np.maximum(np.maximum(green_cyan, blue_indigo), yellow_green)
     return t, nearest
 
 
@@ -337,7 +348,15 @@ def guard_hinted_skin(colored: Image.Image, hint: Image.Image | None) -> tuple[I
     cb, cr = ycc[..., 1] - 128.0, ycc[..., 2] - 128.0
     cool_cb = _smoothstep(cb, -2.0, 6.0)
     cool_cr = _smoothstep(-cr, -4.0, 4.0)
-    t = np.maximum(cool_cb, cool_cr) * _smoothstep(np.hypot(cb, cr), _NEUTRAL_CHROMA, _COLORED_CHROMA)
+    neg_cb = -cb
+    yellow_green = (
+        _smoothstep(neg_cb, 12.0, 20.0)
+        * _smoothstep(8.0 - cr, 0.0, 6.0)
+        * _smoothstep(0.32 * neg_cb - cr, 0.0, np.maximum(0.16 * neg_cb, 3.0))
+    )
+    t = np.maximum(np.maximum(cool_cb, cool_cr), yellow_green) * _smoothstep(
+        np.hypot(cb, cr), _NEUTRAL_CHROMA, _COLORED_CHROMA
+    )
     warm_f = cv2.GaussianBlur(warm.astype(np.float32), (5, 5), 0)
     t = t * warm_f
     if not (t > 1e-3).any():
