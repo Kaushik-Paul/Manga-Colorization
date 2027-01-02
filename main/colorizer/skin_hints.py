@@ -199,6 +199,11 @@ CENSOR_SKIN_SKIP = (3, 4, 5, 6, 7, 9, 10)
 # his penis, where booru_yolo has no male bare class); padded slightly across thin line gaps.
 CENSOR_SKIN_SEED_SCORE = 0.5
 CENSOR_SKIN_SEED_PAD = 0.4
+# When AnimeSeg misses a close-up crotch completely (< FALLBACK_SKIN skin, < 5% clothes), flood
+# shaded bare thighs flanking/below a high-confidence genital box (not overlapping a head box),
+# clipped to its panel and capped below pure white paper/speech bubbles (07c0d6 p25/p50, fce53c p15).
+CENSOR_FLOOD_MAX_TONE = 246
+CENSOR_FLOOD_TOP_PAD = 0.35
 
 # Bodies AnimeSeg misses (`bare_flood`). db9102's bare boxes held 0-2 % AnimeSeg skin; boxes it
 # handles hold far more.
@@ -571,6 +576,18 @@ def bare_boxes(boxes: list[Box], labels: np.ndarray | None = None) -> list[Box]:
                 x1, y1, x2, y2, _, sc = n
                 pad = int(NIPPLE_EXPAND * max(x2 - x1, y2 - y1))
                 out.append((max(0, x1 - pad), max(0, y1 - pad), x2 + pad, y2 + pad, NIPPLE_LABEL, sc))
+    if labels is not None:
+        h, w = labels.shape
+        for b in boxes:
+            if b[4] == "belly" and b[5] >= MIN_SCORE and b not in out:
+                x1, y1, x2, y2 = max(0, int(b[0])), max(0, int(b[1])), min(w, int(b[2])), min(h, int(b[3]))
+                inside = labels[y1:y2, x1:x2]
+                if (
+                    inside.size
+                    and float((inside == SEG_CLOTHES).mean()) < CENSOR_COVERED_MAX_CLOTHES
+                    and float((inside == SEG_SKIN).mean()) >= BARE_SHLD_MIN_SKIN
+                ):
+                    out.append(b)
     if labels is not None and censors_any:
         h, w = labels.shape
         for b in boxes:
@@ -736,6 +753,56 @@ def censor_skin_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> 
         ell = ((xx - cx) / (CENSOR_ELLIPSE * bw)) ** 2 + ((yy - cy) / (CENSOR_ELLIPSE * bh)) ** 2 <= 1.0
         out[y1:y2, x1:x2] |= ell
     return out & ~np.isin(labels, CENSOR_SKIN_SKIP) & (blur >= FALLBACK_TONES[0])
+
+
+def censor_adjacent_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> np.ndarray:
+    """Shaded bare thighs/groin flanking or below a high-confidence `pussy`/`penis` box where
+    AnimeSeg missed the whole panel (`< FALLBACK_SKIN` skin and `< CENSOR_COVERED_MAX_CLOTHES`
+    clothes inside the box). Skips blowjob panels (genital box overlapping a `head` box), clips
+    each expanded region to the censor box's panel (`clothes.panel_cut`), and stops below pure
+    white paper/speech bubbles (`CENSOR_FLOOD_MAX_TONE`)."""
+    from main.colorizer.clothes import panel_cut
+    from main.colorizer.postprocess import paper_margin_mask
+
+    h, w = gray.shape
+    out = np.zeros((h, w), bool)
+    heads = [b for b in boxes if b[4] == "head" and b[5] >= MIN_SCORE]
+    cands = []
+    for b in boxes:
+        x1, y1, x2, y2, lbl, sc = b
+        if lbl not in CENSOR_LABELS or sc < CENSOR_SKIN_SEED_SCORE:
+            continue
+        if any(_overlaps(b, hd) for hd in heads):
+            continue
+        x1i, y1i, x2i, y2i = max(0, int(x1)), max(0, int(y1)), min(w, int(x2)), min(h, int(y2))
+        sub = labels[y1i:y2i, x1i:x2i]
+        if (
+            sub.size
+            and float((sub == SEG_CLOTHES).mean()) < CENSOR_COVERED_MAX_CLOTHES
+            and float((sub == SEG_SKIN).mean()) < FALLBACK_SKIN
+        ):
+            cands.append((b, x1i, y1i, x2i, y2i))
+    if not cands:
+        return out
+    paper = paper_margin_mask(gray)
+    gray_f = gray.astype(np.float32)
+    for b, x1i, y1i, x2i, y2i in cands:
+        bw, bh = x2i - x1i, y2i - y1i
+        s = max(bw, bh)
+        exp = (
+            max(0, x1i - s),
+            max(0, y1i - int(CENSOR_FLOOD_TOP_PAD * bh)),
+            min(w, x2i + s),
+            min(h, y2i + s),
+            b[4],
+            b[5],
+        )
+        in_exp = np.zeros((h, w), bool)
+        in_exp[exp[1] : exp[3], exp[0] : exp[2]] = True
+        in_exp = panel_cut(gray_f, b, in_exp)
+        flank = bare_flood(gray, labels, exp, max_tone=CENSOR_FLOOD_MAX_TONE, paper=paper)
+        out |= flank & in_exp
+    return out
 
 
 def missed_bare_boxes(boxes: list[Box], labels: np.ndarray) -> list[Box]:
@@ -1087,7 +1154,8 @@ class SkinHinter:
             if mask.any() or pubic.any():  # a page's first hint shifts all its colors (7e77e4 p48)
                 pubic |= censor_hair_mask(gray, boxes, labels)
             genital = censor_skin_mask(gray, boxes, labels) & ~pubic & ~flat
-            mask = mask | genital
+            flank = censor_adjacent_mask(gray, boxes, labels) & ~pubic & ~flat
+            mask = mask | genital | flank
             log.info(
                 "Skin hint: %.1f%% of the page, %.1f%% dark skin, %.1f%% tagged dark bodies, "
                 "%.2f%% pubic hair, %.1f%% grown from missed bare boxes, %.2f%% genital (%.1fs)",
