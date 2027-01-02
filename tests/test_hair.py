@@ -559,3 +559,30 @@ def test_augment_sparse_hair_recovers_from_colored_page_and_head_crop():
     out_h, out_s, aug = H.HairFixer._augment_sparse_hair(gray_page, col_page, [head], empty, CropSeg())
     assert aug is True and len(calls) == 2 and calls[0] == (400, 400) and calls[1] != (400, 400)
     assert out_h[150, 150] and not out_h[0, 0]
+
+
+def test_plan_anchored_stage2_support_catches_extreme_pose_via_confirmed_neighbors():
+    """When Cobra drifts every page of an anchored character, an extreme-pose head whose own cover
+    similarity and prototype similarity sit below Stage-1 gates still gets fixed in one pass when
+    >= SUPPORT of its neighbors are Stage-1 confirmed heads at pair >= BLACK_NEIGHBOR_PAIR, while
+    a distant head (< BLACK_NEIGHBOR_PAIR) stays untouched."""
+    rng = np.random.default_rng(31)
+    cover = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]], np.float32)
+    # 12 frontal seeds (own=0.72 -> hi_sim=0.60, lo_sim=0.54, gray_proto ~ [0.72, 0.69, 0, 0])
+    frontal = np.array([0.72, 0.69, 0.0, 0.0], np.float32)
+    # 8 turned Stage-1 heads confirmed via own/gray_proto (own=0.64 >= hi_sim)
+    turned = np.array([0.64, 0.77, 0.0, 0.0], np.float32)
+    # Extreme-pose head: own=0.50 (< lo_sim=0.54), sim to proto ~ 0.77 (< 0.80), assigned ch=0 via
+    # neighbor smoothing, and sim to turned Stage-1 heads ~ 0.78 >= BLACK_NEIGHBOR_PAIR (0.75).
+    extreme = np.array([0.50, 0.60, 0.62, 0.0], np.float32)
+    # Distant head: same own=0.50, but sim to every confirmed head <= 0.50 < 0.75 -> stays untouched!
+    distant = np.array([0.50, 0.20, -0.84, 0.0], np.float32)
+    red = [(0, 0.0, 0.0), (500, -14.0, 26.0), (500, -14.0, 26.0), (0, 0.0, 0.0), (0, 0.0, 0.0)]
+    box = (0, 0, 10, 10, "head", 0.9)
+    heads = [H._Head(i, box, frontal + 0.01 * rng.standard_normal(4), red, 80.0) for i in range(12)]
+    heads += [H._Head(20 + i, box, turned + 0.01 * rng.standard_normal(4), red, 80.0) for i in range(8)]
+    heads.append(H._Head(40, box, extreme, red, 80.0))
+    heads.append(H._Head(41, box, distant, red, 80.0))
+    todo, _ = H.plan(heads, cover, black={0: np.array([-3.0, 4.0], np.float32)})
+    assert 40 in todo
+    assert 41 not in todo

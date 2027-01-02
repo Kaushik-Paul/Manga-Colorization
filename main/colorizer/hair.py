@@ -576,6 +576,40 @@ def plan(
     pages = np.asarray([h.page for h in heads])
     pair = unit_f @ unit_f.T
     pair[pages[:, None] == pages[None, :]] = -np.inf
+    # Stage 1 for anchored cover characters: identify high-confidence heads (direct cover match,
+    # grayscale prototype match, or borderline own-sim backed by high-sim neighbors). When Cobra
+    # drifts most pages of an anchored character, Stage 2 lets these confirmed heads vote in
+    # `support` for remaining in-range heads at high cross-page similarity (>= BLACK_NEIGHBOR_PAIR).
+    anchor_confirmed: dict[int, set[int]] = {}
+    for c in anchored:
+        if c not in profiles:
+            continue
+        hi_sim, lo_sim = anchor_gates[c]
+        conf_c: set[int] = set()
+        for i, h in enumerate(heads):
+            if h.character != c or h.tone is None or not (ranges[c][0] <= h.tone <= ranges[c][1]):
+                continue
+            ok_c = own[i, c] >= hi_sim
+            if not ok_c and c in gray_protos:
+                sim_c = float(unit_f[i] @ gray_protos[c])
+                other_max = max(
+                    (float(unit_f[i] @ p) for o, p in gray_protos.items() if o != c),
+                    default=-1.0,
+                )
+                ok_c = sim_c >= BLACK_PROTO_SIM and sim_c - other_max >= BLACK_PROTO_MARGIN
+            if not ok_c and own[i, c] >= lo_sim and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
+                hi_strong = sum(
+                    heads[j].character == c
+                    and own[j, c] >= hi_sim
+                    and heads[j].tone is not None
+                    and ranges[c][0] <= heads[j].tone <= ranges[c][1]
+                    and pair[i, j] >= BLACK_NEIGHBOR_PAIR
+                    for j in h.neighbors
+                )
+                ok_c = hi_strong >= BLACK_NEIGHBOR_SHARE * len(h.neighbors)
+            if ok_c:
+                conf_c.add(i)
+        anchor_confirmed[c] = conf_c
     k_local = min(LOCAL_NEIGHBORS, len(heads) - 1)
     next_pid = len(covers)
     todo: dict[int, list[tuple[Box, int]]] = {}
@@ -600,30 +634,19 @@ def plan(
                 continue
             if c not in anchored and _is_neutral_dark(h) and not has_partial_streak(h.samples, profiles[c]):
                 continue
-            support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
-            anchor_ok = off_range_ok
-            if not anchor_ok and c in anchored:
-                hi_sim, lo_sim = anchor_gates[c]
-                if own[i, c] >= hi_sim:
-                    anchor_ok = True
-                elif c in gray_protos:
-                    sim_c = float(unit_f[i] @ gray_protos[c])
-                    other_max = max(
-                        (float(unit_f[i] @ p) for o, p in gray_protos.items() if o != c),
-                        default=-1.0,
-                    )
-                    if sim_c >= BLACK_PROTO_SIM and sim_c - other_max >= BLACK_PROTO_MARGIN:
-                        anchor_ok = True
-                if not anchor_ok and own[i, c] >= lo_sim and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
-                    hi_strong = sum(
-                        heads[j].character == c
-                        and own[j, c] >= hi_sim
-                        and heads[j].tone is not None
-                        and ranges[c][0] <= heads[j].tone <= ranges[c][1]
-                        and pair[i, j] >= BLACK_NEIGHBOR_PAIR
+            conf_c = anchor_confirmed.get(c, ())
+            support = (
+                np.mean(
+                    [
+                        matches(heads[j].bands, profiles[c])
+                        or (j in conf_c and pair[i, j] >= BLACK_NEIGHBOR_PAIR)
                         for j in h.neighbors
-                    )
-                    anchor_ok = hi_strong >= BLACK_NEIGHBOR_SHARE * len(h.neighbors)
+                    ]
+                )
+                if h.neighbors
+                else 0
+            )
+            anchor_ok = off_range_ok or (in_range and i in conf_c)
             if (in_range and support >= SUPPORT) or anchor_ok:
                 todo.setdefault(h.page, []).append((h.box, c))
             continue
