@@ -35,12 +35,11 @@ between `SkinHinter.dark_bodies` and `HairFixer`/`HairPrefetch`, plus `reuse_lab
 `/skin_hint_inputs`). Verified live at 0.00 s GPU quota: `a310f8` p13–16 matched 16/16 files and JSON
 byte-for-byte (`76.40 s → 67.78 s` warm `/skin_hint_inputs`), and dark-skinned `Netorase Apart` (`95fb8f`
 p10/13/15/18) logged `Head detector reused 4 results, cached 4` and `AnimeSeg reused 4 label maps, cached 4`.
-
-## CPU experiments · untested
-
-1. **Check double encoding.** The hair and clothes fixes re-encode changed JPEG/WebP pages.
-   Inspect text and screentones outside the fixed regions. Only test temporary lossless intermediates if damage is
-   visible. Measure disk use, CPU time and output size, and preserve resume behavior.
+On 2027-01-02, the double-encoding check across 32 pages of 4 GCS archives (`fce53c` PNG→JPEG, `604df0` JPEG
+q89→q89, `c1cd1d` and `09f31d` WebP q89→q89; 0 GPU) measured `51.2–55.2 dB` Y PSNR (`47.2–52.1 dB` RGB,
+`p99 = 2.0–3.6` luma levels) between 1× and 2× encodes and showed zero visible ringing, blur or moiré on
+speech-bubble text or fine screentones even at 300 % nearest-neighbor zoom, so temporary lossless
+intermediates are not needed.
 
 ## Quality watchlist
 
