@@ -1319,6 +1319,19 @@ Read the part you need before a quality change or experiment, and add new findin
     output files and JSON report byte-for-byte (warm wall time `76.40 s → 67.78 s`); dark-skinned
     `Netorase Apart` (`95fb8f` p10/13/15/18) logged `Head detector reused 4 results, cached 4` and
     `AnimeSeg reused 4 label maps, cached 4`.
+- **2027-01-02 CPU experiment: double-encoding check on re-encoded JPEG/WebP pages (0 GPU, no code
+  change needed):**
+  - Tested 32 real pages across 4 GCS archives (`fce53c` PNG→JPEG q95/q89, `604df0` JPEG q89→q89,
+    `c1cd1d` and `09f31d` WebP q89→q89) by passing full-resolution `restore_original_detail` RGB
+    through `encode_page` once vs twice (simulating unchanged regions outside hair/clothes fixes).
+  - Quantitative `1× vs 2×` delta: `fce53c` `54.69 dB` Y / `50.29 dB` RGB (`p99 = 2.9`), `604df0`
+    `55.22 dB` Y / `52.09 dB` RGB (`p99 = 2.0`), `c1cd1d` `52.09 dB` Y / `47.17 dB` RGB (`p99 = 3.6`),
+    `09f31d` `51.24 dB` Y / `47.15 dB` RGB (`p99 = 3.4`); Y PSNR vs pre-encode raw fell `1.25–1.62 dB`
+    (`46.0–48.4 → 44.8–46.8 dB`).
+  - Visual 300 % nearest-neighbor inspection of speech-bubble text (`09f31d p20`, `c1cd1d p12`,
+    `604df0 p8`), Japanese SFX (`c1cd1d p60`), and fine hatching/screentones (`c1cd1d p12/p60`,
+    `604df0 p8/p50`, `fce53c p10`, `09f31d p13`) showed `1×` and `2×` are visually indistinguishable.
+    Skipped temporary lossless intermediates (no visible damage to justify disk/CPU/resume overhead).
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
