@@ -1203,6 +1203,67 @@ Read the part you need before a quality change or experiment, and add new findin
       shoulder, `p12` purple sweater + deep purple hair, `p24, p32, p37, p48` light-screentone
       close-ups brown/mauve → **exact cover lavender-purple**; man 100 % untouched (note: `p48`
       right skirt stayed coral-orange on this 24p slice); 0 hair regressions.
+- **2027-01-02 High #1 & Medium watchlist audit & Round 4 fix run — PRs #166–#167 (Space `1496df19`, 0 extra GPU/page):**
+  Audited the remaining High row (`c1cd1d`, `07c0d6`) and all 9 Medium rows across 14 bucket
+  archives (`07c0d6`, `a310f8`, `09f31d`, `c1cd1d`, `4e07d1`, `604df0`, `11597e`, `b63ac2`,
+  `df4a4c`, `fce53c`, `2b9fce`, `cdcbd9`, `bfd302`, `a1d89b`) via local pixel diagnostics, 0-GPU
+  `/skin_hint_inputs` probes (`a310f8`, `09f31d`, `4e07d1`, `c1cd1d`), and an 8-page raw unguarded
+  Cobra capture (`35.2 s` Hub quota):
+  - **PR #166 (`postprocess.py` — hue-preserving RGB gamut mapping in `_to_rgb` + `restore_original_detail`):**
+    Root cause of lemon-yellow thighs (`c1cd1d` p44–45, p47, p66–67, p89, p95, p97), glossy
+    yellow-green skin (`4e07d1` p26, p86–87), and bright neon-yellow semen/fluids (`fce53c` p32,
+    `2b9fce` p41, p54): `restore_original_detail` combines white source luma (`src >= 240`) with
+    warm peach Cobra chroma and `_enhance` vibrance, then PIL's YCbCr→RGB clipped `R` at `255` on
+    `76–99 %` of those pixels while leaving `G` and `B` unclamped, rotating warm peach ~15–20°
+    into neon lemon-yellow (raw Cobra had only `0.00–0.48 %` yellow-green on `fce53c` p32,
+    `c1cd1d` p67, and `4e07d1` p86 before `_detail` inflated it 7–19×). `_to_rgb` now absorbs up
+    to `_GAMUT_LUMA_PULL = 0.35` of bright overflow toward `model_low` (never darker than Cobra)
+    and uniformly scales `(Cb, Cr)` so all three RGB channels fit `[0, 255]` with exact hue.
+  - **PR #167 (`postprocess.py` — chartreuse / neon yellow-green outlier guard):**
+    Extended `_cool_outliers` (`guard_cool_colors`), `reference_palette`'s `BOOTSTRAP_COOL_MIN_SHARE`
+    filter, and `guard_hinted_skin` to catch chartreuse / neon yellow-green (`Cb < -10`, `Cr < 6`,
+    `Cr < 0.32 * (-Cb)`) when far from every reference palette color (`4e07d1` p73 neon-green
+    waving hand `0.44 %` pulled to warm peach; `09f31d` p13 golden blonde hair `0.01 %` untouched;
+    healthy warm tan skin in `guard_hinted_skin` `0.00 %`).
+  - **Probed & deliberately kept unchanged (0-GPU offline findings):**
+    - **Dark-skinned / tanned tone consistency (`a310f8`, `09f31d`):** `/skin_hint_inputs` showed
+      both manga draw the tanned man's skin in light-to-mid flat tone (`Y = 187–255`, above
+      `DARK_SKIN_LUMA = 165`), AnimeSeg splits his shirtless torso between `SEG_SKIN` and
+      `SEG_CLOTHES`, `a310f8`'s tanned man has no face on the cover (arm only), and `09f31d`'s
+      tanned man sits at `0.852` CCIP to the light-skinned husband.
+    - **Uncensored pubic hair (`604df0` p41/43/44/47/68, `df4a4c` p44, `11597e` p6, `b63ac2` p17):**
+      Visual check of full-page `_ink_patches` surrounded by warm colored skin hit vulvas, mouths,
+      nipples, collarbones, and SFX text on negative controls (`604df0` p50, `df4a4c` p20/p30).
+      Rejected; remains detector-limited until an uncensored genital detector is available.
+    - **Washed-out pages (`11597e` p15–16, `df4a4c` p26, `cdcbd9` p2/105, `604df0` p3, `bfd302`
+      p17/47):** Visual audit showed 6 of 8 are high-white dialog/credits pages whose faces are
+      already colored; only `df4a4c` p26 (`mid_ch_med = 4.5`) and `cdcbd9` p2 have uncolored gray
+      midtones from Cobra itself (`paper_margin_mask` ruled out at `<= 1.2 %` of midtones).
+    - **Colab T4 vs ZeroGPU H200 (`b63ac2` p42):** `colab.py` passes identical `ColorizeParams`,
+      `library_sets`, `skin`, and lossless PNG `hints` as `gpu.py`; minor latent drift comes from
+      T4 SM 7.5 vs H200 SM 9.0 FP16 SDPA/cuBLAS kernels (plus JPEG q95/q96 transport).
+    - **Non-cover garments (`df4a4c` p36, `09f31d` p33):** Both covers are topless/nude, so those
+      garments do not appear on any cover.
+  - **Live verification on Space `1496df19` (`114.9 s` Hub quota across 30 grayscale pages: 2
+    end-to-end Worker jobs + 3 `/colorize_pages` checks; both temp jobs deleted via `/job_action`,
+    0 GCS leftovers):**
+    - `c1cd1d` Worker slice (16 gray + 1 cover, temp job `20270102-093458-9f9bb5`, `47.0 s` GPU):
+      yellow-green pixel share fell on every bad page — `p45` `11.25 % → 0.20 %`, `p67` `9.95 % →
+      0.08 %`, `p47` `6.79 % → 1.69 %`, `p66` `6.47 % → 0.01 %`, `p89` `4.65 % → 0.03 %`, `p44`
+      `2.09 % → 0.81 %`, `p97` `1.81 % → 0.02 %`, `p95` `1.15 % → 0.11 %`, `p75` `4.76 % → 4.02 %`
+      (hand lotion softened; dark-Y pouring stream stays slightly yellow); `p56` sky-blue chest
+      still clean; 0 regressions.
+    - `4e07d1` Worker slice (8 gray + 3 covers, temp job `20270102-093808-bd1910`, `27.5 s` GPU):
+      `p86` `2.92 % → 0.37 %`, `p87` `0.88 % → 0.14 %`, `p26` `1.13 % → 0.46 %`, `p73` neon-green
+      waving hand → soft warm cream-peach (`1.86 % → 1.55 %`, remaining `1.5 %` is green bg
+      bokeh), `p148` `0.38 % → 0.01 %` (denim shorts kept); `p89` top-right glossy lime highlights
+      stayed (`3.03 % → 2.92 %`, within ~10 chroma of cover cluster `(-9.2, 0.8)`); 0 regressions.
+    - `/colorize_pages` (`palette_guard=True`, `skin_hints=True`, `subtle`, bucket skin refs):
+      `fce53c` `p32` neon-yellow semen → clean cream-white (`2.06 % → 0.06 %`), `p38` `0.39 % →
+      0.25 %`; `2b9fce` `p41` neon-yellow hands/arms → warm peach (`8.31 % → 0.84 %`), `p54`
+      thighs → warm peach (`2.20 % → 0.26 %`); `09f31d` `p13` golden blonde hair 100 % preserved
+      while over-yellow skin highlights cleaned up (`8.44 % → 2.23 %`), `p37` golden beer can &
+      tanned man 100 % preserved (`0.88 % → 0.35 %`).
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
