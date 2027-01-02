@@ -697,3 +697,37 @@ def test_fallback_mask_covers_glossy_white_inside_bare_box_without_margin_leak()
     grown = sh.fallback_mask(gray, [box], labels, np.zeros(gray.shape, np.float32))
     assert grown[150, 200]  # bright white skin > 250 inside the bare box is kept
     assert not grown[10, 10] and not grown[90, 140]  # pure white page margin outside outline is blocked
+
+
+def test_bare_boxes_promotes_unclothed_skin_belly_without_touching_clothed_shirts():
+    belly = (40, 40, 160, 160, "belly", 0.8)
+    bare_labels = np.zeros((200, 300), np.uint8)
+    bare_labels[40:160, 40:160] = sh.SEG_SKIN
+    clothed_labels = bare_labels.copy()
+    clothed_labels[40:60, 40:160] = sh.SEG_CLOTHES  # > 5 % clothes -> stays covered
+    low_skin = np.zeros((200, 300), np.uint8)
+    low_skin[40:80, 40:160] = sh.SEG_SKIN  # 33 % skin (< 50 %) -> stays covered
+    assert sh.bare_boxes([belly], bare_labels) == [belly]
+    assert sh.bare_boxes([belly], clothed_labels) == []
+    assert sh.bare_boxes([belly], low_skin) == []
+    assert sh.gate_mask(bare_labels == sh.SEG_SKIN, [belly], bare_labels)[100, 100]
+
+
+def test_censor_adjacent_mask_floods_flanking_thighs_and_skips_blowjobs_and_clothes():
+    # Shaded thighs (gray 225) flanking a penis box on white background (gray 255).
+    gray = np.full((400, 400), 255, np.uint8)
+    gray[150:320, 80:320] = 225
+    gray[148:150, 80:320] = gray[320:322, 80:320] = 0
+    gray[150:320, 78:80] = gray[150:320, 320:322] = 0
+    labels = np.zeros((400, 400), np.uint8)
+    penis = (170, 180, 230, 240, "penis", 0.8)
+    m = sh.censor_adjacent_mask(gray, [penis], labels)
+    assert m[220, 130] and m[220, 270]  # flanking shaded thighs flooded
+    assert not m[50, 50] and not m[360, 200]  # pure white background > 246 untouched
+    # Blowjob (overlapping head box) is skipped.
+    head = (150, 120, 250, 220, "head", 0.8)
+    assert not sh.censor_adjacent_mask(gray, [penis, head], labels).any()
+    # Clothed penis box (>= 5 % clothes) is skipped.
+    clothed = labels.copy()
+    clothed[180:240, 170:230] = sh.SEG_CLOTHES
+    assert not sh.censor_adjacent_mask(gray, [penis], clothed).any()
