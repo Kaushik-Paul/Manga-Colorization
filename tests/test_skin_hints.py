@@ -316,13 +316,16 @@ class _Det:
     def __init__(self, boxes):
         self.boxes = boxes
 
+    def detect(self, image, conf=sh.MIN_SCORE):
+        return self.boxes
+
     def detect_views(self, image, conf=sh.MIN_SCORE):
         return self.boxes
 
 
-def _hinter(boxes, skin_share=1.0, censor=()):
+def _hinter(boxes, skin_share=1.0, censor=(), pp=()):
     h = sh.SkinHinter()
-    h._detector, h._segmenter, h._censor = _Det(boxes), _Seg(skin_share), _Det(list(censor))
+    h._detector, h._segmenter, h._censor, h._pp = _Det(boxes), _Seg(skin_share), _Det(list(censor)), _Det(list(pp))
     return h
 
 
@@ -811,3 +814,80 @@ def test_censor_adjacent_mask_floods_flanking_thighs_and_skips_blowjobs_and_clot
     clothed = labels.copy()
     clothed[180:240, 170:230] = sh.SEG_CLOTHES
     assert not sh.censor_adjacent_mask(gray, [penis], clothed).any()
+
+
+def test_censor_skin_mask_handles_pp13_pns_spr_and_skips_overlapping_speech_bubbles():
+    # Shaded penis (gray 170) with a pure-white speech bubble (gray 255) overlapping its right side.
+    gray = np.full((300, 300), 170, np.uint8)
+    gray[60:240, 190:260] = 255  # speech bubble inside the right half of the box
+    labels = np.zeros((300, 300), np.uint8)
+    pns = (50, 50, 250, 250, "pns", 0.85)
+    m = sh.censor_skin_mask(gray, [pns], labels)
+    assert m[150, 120]  # shaded shaft is hinted
+    assert not m[150, 210]  # overlapping pure-white speech bubble stays unhinted
+    # Weak pns (0.35) works away from heads, but requires >= 0.40 when overlapping a head box.
+    weak_pns = (50, 50, 250, 250, "pns", 0.35)
+    head = (40, 40, 120, 120, "head", 0.9)
+    assert sh.censor_skin_mask(gray, [weak_pns], labels)[150, 120]
+    assert not sh.censor_skin_mask(gray, [weak_pns, head], labels).any()
+    # spr (>= 0.45) is included; act boxes (ptr/fng) are excluded from censor_skin_mask.
+    assert sh.censor_skin_mask(gray, [(50, 50, 250, 250, "spr", 0.50)], labels)[150, 120]
+    assert not sh.censor_skin_mask(gray, [(50, 50, 250, 250, "ptr", 0.90)], labels).any()
+
+
+def test_pp_hair_mask_finds_uncensored_pubic_hair_and_rejects_heads_clothes_and_borders():
+    gray = np.full((400, 1280), 235, np.uint8)
+    labels = np.zeros((400, 1280), np.uint8)
+    _hatch(gray, 220, 120, 60, dense=True)  # sits just above a tight `spr` box
+    spr = (200, 180, 300, 300, "spr", 0.65)
+    m = sh.pp_hair_mask(gray, [spr], labels)
+    assert m[130:170, 230:270].all()
+    # Inside an act box (`ptr`), pubic hair inside the box is caught too.
+    ptr = (180, 100, 340, 300, "ptr", 0.70)
+    assert sh.pp_hair_mask(gray, [ptr], labels)[130:170, 230:270].all()
+    # Overlapping head box or clothes labels block it.
+    assert not sh.pp_hair_mask(gray, [ptr, (200, 100, 300, 200, "head", 0.9)], labels).any()
+    clothed = labels.copy()
+    clothed[120:180, 220:280] = sh.SEG_CLOTHES
+    assert not sh.pp_hair_mask(gray, [ptr], clothed).any()
+    # Head-overlapping `pns` (blowjob) is skipped by pp_hair_mask.
+    pns = (180, 100, 340, 300, "pns", 0.80)
+    assert sh.pp_hair_mask(gray, [pns], labels)[130:170, 230:270].all()
+    assert not sh.pp_hair_mask(gray, [pns, (150, 50, 250, 150, "head", 0.9)], labels).any()
+
+
+def test_bare_boxes_promotes_hip_and_pp13_overlaps_when_unclothed():
+    hip = (40, 40, 200, 200, "hip", 0.6)
+    jackx = (40, 40, 200, 200, "jackx", 0.7)
+    pussy = (100, 100, 150, 150, "pussy", 0.25)
+    spr = (100, 100, 150, 150, "spr", 0.40)
+    blank = np.zeros((250, 250), np.uint8)
+    clothed = np.full((250, 250), sh.SEG_CLOTHES, np.uint8)
+    assert sh.bare_boxes([hip], blank) == []  # standalone hip never promotes
+    assert sh.bare_boxes([hip, pussy], blank) == [hip]  # unclothed hip overlapping pussy promotes
+    assert sh.bare_boxes([hip, pussy], clothed) == []  # clothed hip stays untouched
+    assert sh.bare_boxes([jackx, spr], blank) == [jackx]  # pose overlapping pp13 promotes
+    assert sh.bare_boxes([hip, spr], blank) == [hip]  # hip overlapping pp13 promotes
+
+
+def test_pp_boxes_runs_single_view_on_clothed_pages_and_three_views_on_explicit_pages():
+    class _StubPP:
+        def __init__(self, out):
+            self.calls = 0
+            self.out = out
+
+        def detect(self, image, conf):
+            self.calls += 1
+            return list(self.out)
+
+    page = Image.new("RGB", (600, 900), (240, 240, 240))
+    hinter = sh.SkinHinter()
+    hinter._pp = _StubPP([])
+    # Clothed page (only head + bust): runs 1 full-page view only.
+    assert hinter.pp_boxes(page, [(10, 10, 100, 100, "head", 0.9), (10, 100, 100, 200, "bust", 0.8)]) == []
+    assert hinter._pp.calls == 1
+    # Explicit signal (boob): runs 1 full-page + 2 crop views = 3 calls.
+    hinter._pp = _StubPP([(20, 20, 80, 80, "spr", 0.6), (20, 20, 80, 80, "orl", 0.9)])
+    boxes = hinter.pp_boxes(page, [(10, 10, 100, 100, "boob", 0.8)])
+    assert hinter._pp.calls == 3
+    assert all(b[4] == "spr" for b in boxes) and len(boxes) == 3  # `orl` filtered out

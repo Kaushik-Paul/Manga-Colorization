@@ -78,6 +78,24 @@ log = logging.getLogger(__name__)
 YOLO_REPO = "deepghs/booru_yolo"
 YOLO_REVISION = "0b38996f5c4dd9c391596c5d5579f44b1b8bc083"
 YOLO_MODEL = "yolov8s_aa11"
+# Explicit/uncensored genital & act detector from the same `deepghs/booru_yolo` repo (same author
+# permission under MIT). Finds uncensored penises (`pns`), vulvas (`spr`), and crotch acts
+# (`ptr`, `fng`, `cun`) that `anime_censor_detection` (mosaic/bar-only) completely misses.
+PP_MODEL = "yolov8m_pp13"
+PP_SCORE = 0.30
+PP_CENSOR_SCORE = 0.35
+PP_SKIN_PNS_SCORE = 0.33  # non-head `pns`; rises to 0.40 when overlapping a head box
+PP_SKIN_PNS_HEAD_SCORE = 0.40
+PP_SKIN_SPR_SCORE = 0.45
+PP_CROTCH_LABELS = frozenset({"spr", "ptr", "fng", "cun"})
+PP_EXPLICIT_LABELS = PP_CROTCH_LABELS | frozenset({"pns"})
+PP_SKIN_BUBBLE_MED = 230  # shaded organ box median below this skips pure-white speech bubbles
+PP_SKIN_BUBBLE_WHITE = 248
+PP_HAIR_AROUND = 210  # skin ring around uncensored pubic hair (604df0 p43/44/47 measure 215-235)
+PP_HAIR_ABOVE_PAD = 0.03  # share of page width searched directly above a tight `spr` box
+PP_HAIR_INSET = 0.08  # trim outer rim of wide act boxes (`ptr`/`fng`/`cun`) off panel borders/SFX
+PP_HAIR_MIN_INBOX = 0.15  # minimum share of patch inside touch zone for act boxes
+PP_HAIR_MAX_ASPECT = 5  # reject thin vertical/horizontal border lines
 BARE = frozenset({"boob", "sideb", "nopan", "ass"})
 # Spread-leg and bent-over pose classes that can be clothed on normal pages, so they count as bare
 # only when they overlap an explicit `pussy`/`penis` censor box (`CENSOR_POSE_SCORE`): catches
@@ -86,10 +104,10 @@ BARE = frozenset({"boob", "sideb", "nopan", "ass"})
 POSE_BARE = frozenset({"split", "sprd", "vsplt", "vsprd", "jacko", "jackx"})
 CENSOR_POSE_SCORE = 0.3
 COVERED = frozenset({"bust", "shld", "belly", "butt"})
-# Close-up bare thighs/butts/bellies (`039c41` p33, `39a28e` p28, `a1d89b` p24) are sometimes
-# labeled `bust`/`belly`/`butt` by booru_yolo while overlapping an explicit `pussy`/`penis` box;
-# promote them to bare only when AnimeSeg labels < `CENSOR_COVERED_MAX_CLOTHES` of the box clothes.
-CENSOR_COVERED_PROMOTE = frozenset({"bust", "belly", "butt"})
+# Close-up bare thighs/butts/bellies/hips (`039c41` p33, `39a28e` p28, `a1d89b` p24, `07c0d6` p78)
+# are sometimes labeled `bust`/`belly`/`butt`/`hip` by booru_yolo while overlapping an explicit
+# genital box; promote them to bare only when AnimeSeg labels `< CENSOR_COVERED_MAX_CLOTHES` clothes.
+CENSOR_COVERED_PROMOTE = frozenset({"bust", "belly", "butt", "hip"})
 SEG_CLOTHES = 10
 CENSOR_COVERED_MAX_CLOTHES = 0.05
 # A bare back/shoulder (`c1cd1d` p10: skin=72 %, cl=0 %) connected to a bare torso shouldn't be
@@ -607,8 +625,18 @@ def bare_boxes(boxes: list[Box], labels: np.ndarray | None = None) -> list[Box]:
       expanded by `NIPPLE_EXPAND` x their side so `bare_flood`'s inner 60 % samples the breast skin,
     - `bust`/`belly`/`butt` boxes (`>= MIN_SCORE`) overlapping a `pussy`/`penis` box (`>= CENSOR_SCORE`)
       when `labels` is given and AnimeSeg labels `< CENSOR_COVERED_MAX_CLOTHES` of the box clothes."""
-    censors = [b for b in boxes if b[4] in CENSOR_LABELS and b[5] >= CENSOR_POSE_SCORE]
-    censors_any = [b for b in boxes if b[4] in CENSOR_LABELS and b[5] >= CENSOR_SCORE]
+    censors = [
+        b
+        for b in boxes
+        if (b[4] in CENSOR_LABELS and b[5] >= CENSOR_POSE_SCORE)
+        or (b[4] in PP_EXPLICIT_LABELS and b[5] >= PP_CENSOR_SCORE)
+    ]
+    censors_any = [
+        b
+        for b in boxes
+        if (b[4] in CENSOR_LABELS and b[5] >= CENSOR_SCORE)
+        or (b[4] in PP_EXPLICIT_LABELS and b[5] >= PP_CENSOR_SCORE)
+    ]
     nipples = [b for b in boxes if b[4] == NIPPLE_LABEL and b[5] >= NIPPLE_SCORE]
     out = [b for b in boxes if b[4] in BARE and b[5] >= MIN_SCORE]
     if censors:
@@ -775,33 +803,125 @@ def censor_hair_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> 
 
 def censor_skin_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> np.ndarray:
     """Genitals, mosaics and bare nipples inside `anime_censor_detection` (`pussy`/`penis` >=
-    `CENSOR_SCORE`, `nipple_f` >= `NIPPLE_SCORE`) boxes: an inscribed ellipse per box (corners
-    often land on clothes or pubic hair), excluding AnimeSeg hair, face parts and clothes
-    (`CENSOR_SKIN_SKIP`, keeping class 0 and class 11 where AnimeSeg puts penises and shaded
-    areolas) and solid dark ink/bars (`blur < FALLBACK_TONES[0]`)."""
+    `CENSOR_SCORE`, `nipple_f` >= `NIPPLE_SCORE`) and uncensored `yolov8m_pp13` anatomical boxes
+    (`pns` >= `PP_SKIN_PNS_SCORE` / `PP_SKIN_PNS_HEAD_SCORE` near heads, `spr` >=
+    `PP_SKIN_SPR_SCORE`): an inscribed ellipse per box (corners often land on clothes or pubic
+    hair), excluding AnimeSeg hair, face parts and clothes (`CENSOR_SKIN_SKIP`, keeping class 0
+    and class 11 where AnimeSeg puts penises and shaded areolas) and solid dark ink/bars
+    (`blur < FALLBACK_TONES[0]`). For shaded `pp13` boxes (`inner median < PP_SKIN_BUBBLE_MED`,
+    e.g. `604df0` p61), pure-white pixels (`blur >= PP_SKIN_BUBBLE_WHITE`) are skipped so
+    overlapping speech bubbles stay white."""
     import cv2  # on the Space only (requirements.txt)
 
     h, w = gray.shape
-    found = [
-        b
-        for b in boxes
-        if (b[4] in CENSOR_LABELS and b[5] >= CENSOR_SCORE)
-        or (b[4] == NIPPLE_LABEL and b[5] >= NIPPLE_SCORE)
-    ]
+    heads = [b for b in boxes if b[4] == "head" and b[5] >= MIN_SCORE]
+    found = []
+    for b in boxes:
+        lbl, sc = b[4], b[5]
+        if (lbl in CENSOR_LABELS and sc >= CENSOR_SCORE) or (lbl == NIPPLE_LABEL and sc >= NIPPLE_SCORE):
+            found.append((b, False))
+        elif lbl == "spr" and sc >= PP_SKIN_SPR_SCORE:
+            found.append((b, True))
+        elif lbl == "pns":
+            need = PP_SKIN_PNS_HEAD_SCORE if any(_overlaps(b, hd) for hd in heads) else PP_SKIN_PNS_SCORE
+            if sc >= need:
+                found.append((b, True))
     if not found:
         return np.zeros((h, w), bool)
     blur = cv2.GaussianBlur(np.ascontiguousarray(gray, np.uint8), (0, 0), 1.5 * w / 1200)
     out = np.zeros((h, w), bool)
-    for x1, y1, x2, y2, _, _ in found:
-        x1, y1, x2, y2 = max(0, int(x1)), max(0, int(y1)), min(w, int(x2)), min(h, int(y2))
+    for b, guard_bubble in found:
+        x1, y1, x2, y2 = max(0, int(b[0])), max(0, int(b[1])), min(w, int(b[2])), min(h, int(b[3]))
         bw, bh = x2 - x1, y2 - y1
         if bw < 8 or bh < 8:
             continue
         yy, xx = np.ogrid[y1:y2, x1:x2]
         cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         ell = ((xx - cx) / (CENSOR_ELLIPSE * bw)) ** 2 + ((yy - cy) / (CENSOR_ELLIPSE * bh)) ** 2 <= 1.0
+        if guard_bubble:
+            sub_blur = blur[y1:y2, x1:x2]
+            iy, ix = bh // 5, bw // 5
+            inner = sub_blur[iy : bh - iy, ix : bw - ix]
+            if inner.size and float(np.median(inner)) < PP_SKIN_BUBBLE_MED:
+                ell &= sub_blur < PP_SKIN_BUBBLE_WHITE
         out[y1:y2, x1:x2] |= ell
     return out & ~np.isin(labels, CENSOR_SKIN_SKIP) & (blur >= FALLBACK_TONES[0])
+
+
+def pp_hair_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> np.ndarray:
+    """Pubic hair inside or just above uncensored `yolov8m_pp13` crotch boxes (`spr`, `ptr`,
+    `fng`, `cun` >= `PP_SCORE`, plus non-head `pns` >= `PP_SCORE`). Unlike mosaic censor boxes,
+    uncensored crotch boxes enclose the pubic hair itself; panel clipping (`clothes.panel_cut`),
+    page-margin exclusion, head exclusion, rim trimming on wide act boxes, and aspect/tone guards
+    keep panel borders, speech bubbles and SFX out (`604df0` p43/p44, `df4a4c` p44, `11597e` p6,
+    `a1d89b` p24/p32)."""
+    import cv2  # on the Space only (requirements.txt)
+
+    from main.colorizer.clothes import panel_cut
+    from main.colorizer.postprocess import paper_margin_mask
+
+    h, w = gray.shape
+    head_list = [b for b in boxes if b[4] == "head" and b[5] >= MIN_SCORE]
+    found = [
+        b
+        for b in boxes
+        if (b[4] in PP_CROTCH_LABELS and b[5] >= PP_SCORE)
+        or (b[4] == "pns" and b[5] >= PP_SCORE and not any(_overlaps(b, hd) for hd in head_list))
+    ]
+    if not found:
+        return np.zeros((h, w), bool)
+    ring = np.ones((4 * max(3, round(w * PUBIC_KERNEL)) + 1,) * 2, np.uint8)
+    heads = np.zeros((h, w), bool)
+    for x1, y1, x2, y2, _, _ in head_list:
+        heads[max(0, int(y1)) : min(h, int(y2)), max(0, int(x1)) : min(w, int(x2))] = True
+    paper = paper_margin_mask(gray) > 0.1
+    gray_f = gray.astype(np.float32)
+    out = np.zeros((h, w), bool)
+    above_pad = max(12, round(PP_HAIR_ABOVE_PAD * w))
+    for b in found:
+        x1, y1, x2, y2 = (int(v) for v in b[:4])
+        lb = b[4]
+        bw, bh = x2 - x1, y2 - y1
+        m = int(min(max(0.5 * max(bw, bh), CENSOR_MIN_GROW * w), CENSOR_MAX_GROW * w))
+        area = np.zeros((h, w), bool)
+        area[max(0, y1 - m) : min(h, y2 + m), max(0, x1 - m) : min(w, x2 + m)] = True
+        area = panel_cut(gray_f, b, area) & ~paper
+        is_act = lb in ("ptr", "fng", "cun")
+        inset_x = int(PP_HAIR_INSET * bw) if is_act else 0
+        inset_bot = int(PP_HAIR_INSET * bh) if is_act else 0
+        for at, sub, ink, part in _ink_patches(gray, (x1 - m, y1 - m, x2 + m, y2 + m)):
+            if area[at][part].mean() < 0.90:
+                continue
+            touch_box = np.zeros(part.shape, bool)
+            ty1 = max(0, (y1 - above_pad if lb == "spr" else y1) - at[0].start)
+            ty2 = max(0, (y2 - inset_bot) - at[0].start)
+            tx1 = max(0, (x1 + inset_x) - at[1].start)
+            tx2 = max(0, (x2 - inset_x) - at[1].start)
+            touch_box[ty1:ty2, tx1:tx2] = True
+            if not (part & touch_box).any():
+                continue
+            if is_act and float(touch_box[part].mean()) < PP_HAIR_MIN_INBOX:
+                continue
+            if heads[at][part].mean() > 0.05:
+                continue
+            lab_p = labels[at][part]
+            if (lab_p == 0).mean() < CENSOR_BACKGROUND or (lab_p == SEG_CLOTHES).mean() > 0.10:
+                continue
+            ys, xs = np.nonzero(part)
+            ph, pw = int(ys.max() - ys.min() + 1), int(xs.max() - xs.min() + 1)
+            if max(ph, pw) > PP_HAIR_MAX_ASPECT * max(1, min(ph, pw)):
+                continue
+            gaps = sub[part & (ink == 0)]
+            around = sub[(cv2.dilate(part.astype(np.uint8), ring) > 0) & ~part & (ink == 0)]
+            if (
+                np.median(sub[part]) <= CENSOR_MAX_GRAY
+                and gaps.size
+                and np.median(gaps) >= CENSOR_GAPS
+                and around.size
+                and np.median(around) >= PP_HAIR_AROUND
+            ):
+                out[at] |= part
+    return out
 
 
 def censor_adjacent_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> np.ndarray:
@@ -1048,6 +1168,7 @@ class SkinHinter:
         self._tagger: DarkSkinTagger | None = None
         self._hands: BodyPartDetector | None = None
         self._censor: BodyPartDetector | None = None
+        self._pp: BodyPartDetector | None = None
 
     def _models(self) -> tuple[BodyPartDetector, SkinSegmenter]:
         with self._lock:
@@ -1091,6 +1212,39 @@ class SkinHinter:
             return [b for b in self._censor.detect_views(page, CENSOR_SCORE) if b[4] in CENSOR_ALL]
         except Exception as exc:
             log.warning("Censor detection skipped: %s", exc)
+            return []
+
+    def pp_boxes(self, page: Image.Image, existing: list[Box] = ()) -> list[Box]:
+        """`deepghs/booru_yolo` `yolov8m_pp13` explicit uncensored genital/act boxes; empty on any
+        error. Always runs the full-page view (~0.67 s on 2 vCPU) so standalone uncensored pages
+        (`604df0` p61, `b63ac2` p17) are caught even without `aa11`/censor boxes; adds the two 60 %
+        crop views only when the page already carries a bare, pose, censor, nipple, or full-page
+        `pp13` signal so clothed dialog pages stay fast."""
+        try:
+            with self._lock:
+                if self._pp is None:
+                    self._pp = BodyPartDetector(YOLO_REPO, PP_MODEL, YOLO_REVISION)
+            full = [b for b in self._pp.detect(page, PP_SCORE) if b[4] in PP_EXPLICIT_LABELS]
+            has_signal = bool(full) or any(
+                (b[4] in BARE and b[5] >= MIN_SCORE)
+                or (b[4] in POSE_BARE and b[5] >= MIN_SCORE)
+                or (b[4] in CENSOR_LABELS and b[5] >= CENSOR_SCORE)
+                or (b[4] == NIPPLE_LABEL and b[5] >= NIPPLE_SCORE)
+                for b in existing
+            )
+            if not has_signal:
+                return full
+            crops = []
+            for x0, y0, x1, y1 in page_views(page.size)[1:]:
+                view = page.crop((x0, y0, x1, y1))
+                crops += [
+                    (a + x0, b + y0, c + x0, d + y0, lab, s)
+                    for a, b, c, d, lab, s in self._pp.detect(view, PP_SCORE)
+                    if lab in PP_EXPLICIT_LABELS
+                ]
+            return full + crops
+        except Exception as exc:
+            log.warning("Explicit genital detection skipped: %s", exc)
             return []
 
     def dark_bodies(
@@ -1179,10 +1333,12 @@ class SkinHinter:
     def inputs(
         self, page: Image.Image, dark_tones: list[float] | None = None
     ) -> tuple[list[Box], np.ndarray, np.ndarray]:
-        """The model outputs a hint is built from: booru_yolo boxes plus `censor_boxes`, AnimeSeg
-        labels and the tagged dark bodies (`dark_bodies`). Raises on booru_yolo or AnimeSeg errors."""
+        """The model outputs a hint is built from: booru_yolo boxes (`aa11`), `censor_boxes`,
+        `pp_boxes` (`yolov8m_pp13`), AnimeSeg labels and the tagged dark bodies (`dark_bodies`).
+        Raises on booru_yolo or AnimeSeg errors."""
         detector, segmenter = self._models()
         boxes = detector.detect_views(page) + self.censor_boxes(page)
+        boxes = boxes + self.pp_boxes(page, boxes)
         labels = segmenter.labels(page)
         return boxes, labels, self.dark_bodies(page, labels, dark_tones=dark_tones)
 
@@ -1202,6 +1358,7 @@ class SkinHinter:
             pubic = pubic_hair_mask(gray, boxes)
             if mask.any() or pubic.any():  # a page's first hint shifts all its colors (7e77e4 p48)
                 pubic |= censor_hair_mask(gray, boxes, labels)
+                pubic |= pp_hair_mask(gray, boxes, labels)
             genital = censor_skin_mask(gray, boxes, labels) & ~pubic & ~flat
             flank = censor_adjacent_mask(gray, boxes, labels) & ~pubic & ~flat
             mask = mask | genital | flank
