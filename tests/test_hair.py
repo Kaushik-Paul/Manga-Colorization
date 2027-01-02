@@ -506,3 +506,56 @@ def test_plan_colored_cover_overrides_drifted_consensus_and_catches_off_tone_clo
     brown_cov = np.array([-10.0, 20.0], np.float32)
     todo_match, _ = H.plan(heads, cover[None], cover_color={0: (brown_cov, np.tile(brown_cov, (len(H.CENTERS), 1)))})
     assert len(todo_match) == 0
+
+
+def test_augment_sparse_hair_recovers_from_colored_page_and_head_crop():
+    """When full-page grayscale AnimeSeg misses a head (0 px hair), `_augment_sparse_hair` retries
+    on the colored page and, if still sparse, on a padded crop around the head; normal heads do
+    zero extra calls."""
+    head = (100, 100, 200, 200, "head", 0.9)
+    gray_page = Image.new("RGB", (400, 400), (180, 180, 180))
+    col_page = Image.new("RGB", (400, 400), (180, 120, 100))
+
+    # Case 1: full-page grayscale already has abundant hair -> 0 extra calls.
+    calls = []
+
+    class NoOpSeg:
+        def labels(self, image):
+            calls.append(image.size)
+            return np.zeros((image.height, image.width), np.uint8)
+
+    full_hair = np.zeros((400, 400), bool)
+    full_hair[100:160, 100:200] = True
+    out_h, out_s, aug = H.HairFixer._augment_sparse_hair(gray_page, col_page, [head], full_hair, NoOpSeg())
+    assert aug is False and out_s is None and calls == []
+
+    # Case 2: full-page grayscale missed hair, full-page colored finds it -> 1 call, no crop.
+    calls.clear()
+
+    class ColoredSeg:
+        def labels(self, image):
+            calls.append(image.size)
+            lab = np.zeros((image.height, image.width), np.uint8)
+            lab[100:150, 100:200] = H.SEG_HAIR
+            lab[150:190, 110:190] = 2
+            return lab
+
+    empty = np.zeros((400, 400), bool)
+    out_h, out_s, aug = H.HairFixer._augment_sparse_hair(gray_page, col_page, [head], empty, ColoredSeg())
+    assert aug is True and calls == [(400, 400)]
+    assert out_h[120, 150] and out_s[170, 150]
+
+    # Case 3: full-page colored still misses hair, padded grayscale crop finds it -> 2 calls.
+    calls.clear()
+
+    class CropSeg:
+        def labels(self, image):
+            calls.append(image.size)
+            lab = np.zeros((image.height, image.width), np.uint8)
+            if image.size != (400, 400):  # cropped call
+                lab[:, :] = H.SEG_HAIR
+            return lab
+
+    out_h, out_s, aug = H.HairFixer._augment_sparse_hair(gray_page, col_page, [head], empty, CropSeg())
+    assert aug is True and len(calls) == 2 and calls[0] == (400, 400) and calls[1] != (400, 400)
+    assert out_h[150, 150] and not out_h[0, 0]
