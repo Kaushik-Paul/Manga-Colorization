@@ -1264,6 +1264,48 @@ Read the part you need before a quality change or experiment, and add new findin
       thighs → warm peach (`2.20 % → 0.26 %`); `09f31d` `p13` golden blonde hair 100 % preserved
       while over-yellow skin highlights cleaned up (`8.44 % → 2.23 %`), `p37` golden beer can &
       tanned man 100 % preserved (`0.88 % → 0.35 %`).
+- **Round 5 — Full-archive live audit & High/Medium fixes (2027-01-02, PRs #169–#171, Space `18ef979c`, `264.6 s` Hub quota total):**
+  - Scanned 16 GCS archives (including previously un-audited Dec 25–26 jobs `1dede9`, `8652bc`,
+    `0a4d38`, `a50b88`, `fb5af9`, `a54a1e`, `f2ddb0`, `95fb8f`) and ran a full 41-page live baseline
+    re-conversion of `fce53c` on `1496df19` (`117.0 s` GPU, temp job `20270102-095523-646a73`,
+    deleted). Visual inspection of all 41 live pages exposed two real High hair bugs still occurring
+    live on 8/40 pages (`p7, p9, p12, p18, p19, p27, p35`) plus bare-skin gaps on `07c0d6 p25/p50`,
+    `09f31d p38`, and `fce53c p15/p37/p40`.
+  - **PR #169 (`main/colorizer/hair.py`, `tests/test_hair.py`):** Colored-page + padded-crop
+    AnimeSeg fallback (`HairFixer._augment_sparse_hair`) whenever full-page grayscale AnimeSeg
+    returns `< 5 %` hair inside a detected head box (`< MIN_HAIR`). Full-page colored AnimeSeg
+    recovered `fce53c p9` (`h0: 2.7k → 92k px`, `h1: 0 → 34k px`, `h2: 49k → 58k px`), `p12`
+    (`0 → 231k px`), `p35` (`0 → 27k px`), and padded grayscale crop recovered sideways `p27 h0`
+    (`0 → 69k px`). Zero extra calls on normal pages, 0 GPU.
+  - **PR #170 (`main/colorizer/hair.py`, `tests/test_hair.py`):** Stage-1 confirmed anchored
+    neighbors (`pair >= BLACK_NEIGHBOR_PAIR = 0.75`) now vote in `support` for remaining in-range
+    heads of an anchored cover character in `hair.plan()`, fixing extreme-pose drifted heads
+    (`fce53c p7` both remaining heads, `p18` top, `p19` top) in a single pass when Cobra drifts the
+    majority of pages, while keeping distant heads (`pair < 0.75`) untouched.
+  - **PR #171 (`main/colorizer/skin_hints.py`, `tests/test_skin_hints.py`):**
+    1. Promoted `belly` boxes in `bare_boxes()` when AnimeSeg sees `>= 50 %` skin and `< 5 %`
+       clothes (verified `0/8` false positives on clothed control pages `604df0 p8/22/50`, `07c0d6
+       p7/58`, `c1cd1d p12/29`, `a310f8 p7`, where max clothed `belly` skin was `28 %`; `09f31d p38`
+       bare belly measured `55–59 %, cl=0 %`).
+    2. Added `censor_adjacent_mask()` for high-confidence `pussy`/`penis` boxes (`>= 0.5`) not
+       overlapping a `head` box (skips blowjobs like `fce53c p8`), with `< 5 %` clothes and `< 10 %`
+       skin: expands asymmetrically (`pad_x = s`, `pad_top = 0.35 * bh`, `pad_bot = s`), clips to
+       the censor box's panel via `clothes.panel_cut`, and runs `bare_flood(..., max_tone=246)`
+       below pure white paper/speech bubbles.
+  - **Rejected in Round 5:** Post-Cobra high-frequency blood-red/cool pubic hair detector (`hp >= 24`,
+    warm-skin ring) still hit false positives on `604df0 p8/p50` and `df4a4c p10/20/30/36` while
+    missing `604df0 p43/44/47/68` and `df4a4c p44`. Candidate HF uncensored detectors
+    (`KiraCensora`, `krau/anime-body-part-yolo26m`, `kitsumed`) are AGPL-3.0 (incompatible with MIT).
+  - **Live verification on Space `18ef979c` (`147.6 s` Hub quota; temp job `20270102-102605-e5ad41`
+    deleted, 0 GCS leftovers, 0 regressions):**
+    - `fce53c` full 41-page Worker conversion (`124.3 s` Hub quota): `p7` (4/4 heads), `p8`, `p9`
+      (all 3 close-ups), `p12` (navy close-up), `p18` top, `p19` top, `p27` top, and `p35` mid-left
+      all fixed to clean jet black; `p15/p26/p37/p40/p41` skin/thighs warmed cleanly; 0 regressions
+      across all 41 pages.
+    - `/colorize_pages` (`23.3 s` Hub quota): `07c0d6 p50` bright sky-blue bare thighs → clean warm
+      peach (zero cross-panel leak), `07c0d6 p25` bare thighs → warm peach, `07c0d6 p51` clothed
+      control 100 % identical; `09f31d p38` lavender bare belly → clean warm peach, `09f31d p13`
+      golden blonde hair 100 % preserved.
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with
