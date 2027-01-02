@@ -374,11 +374,15 @@ def test_censor_skin_mask_hints_ellipse_and_skips_clothes_and_dark_ink():
         (250, 100, 350, 200, "penis", 0.7),
         (10, 10, 90, 90, "penis", 0.1),  # below CENSOR_SCORE
         (10, 210, 90, 290, "boob", 0.9),  # not a censor box
+        (250, 210, 310, 270, "nipple_f", 0.5),  # strong bare nipple (class 0/11): hinted
+        (330, 210, 390, 270, "nipple_f", 0.25),  # below NIPPLE_SCORE: skipped
     ]
     m = sh.censor_skin_mask(gray, boxes, labels)
     assert m[150, 150] and not m[102, 102]  # ellipse center in, corner out
     assert not m[150, 115]  # clothes excluded
     assert m[150, 280] and not m[150, 300]  # class 11 kept, solid black ink excluded
+    assert m[240, 280] and not m[212, 252]  # nipple_f ellipse center in, corner out
+    assert not m[210:270, 330:390].any()  # weak nipple_f skipped
     assert not m[:95, :95].any() and not m[205:, :95].any()
 
 
