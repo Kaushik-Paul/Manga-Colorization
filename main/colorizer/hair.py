@@ -118,6 +118,20 @@ BLACK_NEIGHBOR_SHARE = 0.5
 BLACK_PROTO_MIN = 5
 BLACK_PROTO_SIM = 0.80
 BLACK_PROTO_MARGIN = 0.08
+# Non-black colored cover hair (e.g. 978031 purple catgirl, 11597e indigo heroine, c1cd1d purple
+# heroine): Cobra often drifts non-black cover hair to brown/neutral on the majority of pages, so
+# page consensus locks in the drifted color. On naturally-lit covers (`is_natural_skin_chroma`),
+# an unshared cover head with clear chroma overrides the consensus when the consensus drifted far
+# in hue or washed out to near-neutral, using the same identity confirmation gates as black cover
+# hair. Off-tone close-ups (c1cd1d p32/37/48 drawn in light screentone when small panels are solid
+# black) also qualify when their grayscale prototype gap to every other character is unambiguous.
+COVER_HAIR_MIN_CHROMA = 10.0
+COVER_HAIR_DRIFT_DIST = 16.0
+COVER_HAIR_DRIFT_HUE = 35.0
+COVER_HAIR_WASHED_RATIO = 0.40
+COVER_HAIR_BAND_HUE = 40.0
+COVER_HAIR_BAND_SHARE = 0.04
+COVER_OUT_OF_RANGE_MARGIN = 0.25
 LOCAL_NEIGHBORS = 15  # candidate cross-page neighbors for unassigned or off-range heads
 LOCAL_SIM = 0.78  # minimum CCIP similarity for a same-character local neighbor
 LOCAL_MIN_HEADS = 5  # same-tone cross-page neighbors needed to form a local hair profile
@@ -357,6 +371,40 @@ def black_hair(ycc: np.ndarray, region: np.ndarray, others: list[np.ndarray]) ->
     return chroma * min(1.0, BLACK_CHROMA / size) if size > 0 else chroma
 
 
+def _hue_diff(a: tuple[float, float] | np.ndarray, b: tuple[float, float] | np.ndarray) -> float:
+    d = (np.degrees(np.arctan2(a[1], a[0])) - np.degrees(np.arctan2(b[1], b[0])) + 180.0) % 360.0 - 180.0
+    return abs(float(d))
+
+
+def cover_hair(
+    ycc: np.ndarray, region: np.ndarray, others: list[np.ndarray], natural_cover: bool = True
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """(overall_chroma, band_profile) of a non-black colored cover head's hair on a naturally-lit
+    cover, or None if shared, too small, black, neutral, or ambient-tinted."""
+    if not natural_cover:
+        return None
+    n = int(region.sum())
+    if n < BLACK_PIXELS or any((region & o).sum() > 0.5 * n for o in others):
+        return None
+    if black_hair(ycc, region, others) is not None:
+        return None
+    mid = region & (ycc[..., 0] >= 20) & (ycc[..., 0] <= 235)
+    sel = mid if int(mid.sum()) >= 1000 else region
+    chroma = np.array([np.median(ycc[..., 1][sel]), np.median(ycc[..., 2][sel])], np.float32) - 128.0
+    if float(np.hypot(*chroma)) < COVER_HAIR_MIN_CHROMA:
+        return None
+    bands = band_chroma(ycc, ycc[..., 0], region)
+    min_px = max(BLACK_PIXELS, int(COVER_HAIR_BAND_SHARE * n))
+    rows = []
+    for q, (bpx, bcb, bcr) in enumerate(bands):
+        bmag = float(np.hypot(bcb, bcr))
+        use_band = bpx >= min_px and (
+            (bmag >= 4.0 and _hue_diff((bcb, bcr), chroma) <= COVER_HAIR_BAND_HUE) or (q >= 2 and bmag < 6.0)
+        )
+        rows.append((bcb, bcr) if use_band else (float(chroma[0]), float(chroma[1])))
+    return chroma, np.array(rows, np.float32)
+
+
 def tone_range(tones: list[float]) -> tuple[float, float]:
     q1, med, q3 = np.percentile(tones, [25, 50, 75])
     half = max(TONE_RANGE, 1.5 * (q3 - q1))
@@ -423,21 +471,25 @@ def plan(
     covers: np.ndarray,
     black: dict[int, np.ndarray] | None = None,
     cover_pages: list[int] | None = None,
+    cover_color: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> tuple[dict[int, list[tuple[Box, int]]], dict[int, np.ndarray]]:
     """Which heads to fix, by page: (head box, profile id), and each profile.
     `black`: the cover's hair chroma of black-haired cover characters (`black_hair`); their
     profile is that color, and their heads that clearly look like the cover head are fixed without
-    the neighbor vote (the neighbors drift the same way). Unassigned heads (e.g. recurring
-    characters not on any cover, or turned/upside-down heads that miss the cover gate) and heads
-    outside their cover character's hair tone range fall back to a local CCIP consensus profile
-    from their closest same-tone cross-page neighbors (`LOCAL_SIM`, `LOCAL_MIN_HEADS`, `LOCAL_NEAR`).
-    Fills in `character` and `neighbors`."""
-    from main.colorizer.clothes import group_covers  # clothes imports this module
+    the neighbor vote (the neighbors drift the same way). `cover_color`: `(chroma, band_profile)`
+    from `cover_hair` for non-black colored cover hair on naturally-lit covers; overrides the page
+    consensus when Cobra drifted the majority far in hue or washed it out to neutral. Unassigned
+    heads (e.g. recurring characters not on any cover, or turned/upside-down heads that miss the
+    cover gate) and heads outside their cover character's hair tone range fall back to a local
+    CCIP consensus profile from their closest same-tone cross-page neighbors (`LOCAL_SIM`,
+    `LOCAL_MIN_HEADS`, `LOCAL_NEAR`). Fills in `character` and `neighbors`."""
+    from main.colorizer.clothes import _single_cover_targets, group_covers  # clothes imports this module
 
     black = black or {}
+    cover_color = cover_color or {}
     # Cover heads of one character across different covers (CCIP >= clothes.MERGE, e.g. a cover
     # and its textless copy) are one character, as in the clothes fix; two heads on the same cover
-    # page are distinct people and are never merged.
+    # page are distinct people and are never merged directly.
     group = group_covers(covers, cover_pages)
     ids = sorted(set(group))
     members = [[i for i, g in enumerate(group) if g == gid] for gid in ids]
@@ -448,6 +500,14 @@ def plan(
         for c, m in enumerate(members)
         if any(i in black for i in m)
     }
+    cover_color = {
+        c: (
+            np.mean([cover_color[i][0] for i in m if i in cover_color], axis=0).astype(np.float32),
+            np.mean([cover_color[i][1] for i in m if i in cover_color], axis=0).astype(np.float32),
+        )
+        for c, m in enumerate(members)
+        if c not in black and any(i in cover_color for i in m)
+    }
     features = np.stack([h.feature for h in heads])
     unit_f = features / np.linalg.norm(features, axis=1, keepdims=True)
     characters, nn, valid = assign(features, [h.page for h in heads], covers)
@@ -455,7 +515,8 @@ def plan(
     for i, h in enumerate(heads):
         h.character = int(characters[i])
         h.neighbors = [int(j) for j, v in zip(nn[i], valid[i], strict=True) if v]
-    profiles, ranges, black_gates, gray_protos = {}, {}, {}, {}
+    profiles, ranges, anchor_gates, gray_protos = {}, {}, {}, {}
+    cover_overrides: set[int] = set()
     for c in range(len(covers)):
         mine = [h for h in heads if h.character == c]
         tones = [h.tone for h in mine if h.tone is not None]
@@ -467,12 +528,32 @@ def plan(
                 for i, h in enumerate(heads)
                 if h.character == c and h.tone is not None and ranges[c][0] <= h.tone <= ranges[c][1]
             ]
-            if c in black:
+            use_anchor = c in black
+            if use_anchor:
                 profiles[c] = np.tile(black[c], (len(CENTERS), 1)).astype(np.float32)
+            elif c in cover_color:
+                b_px = np.array([sum(h.bands[q][0] for h in mine) for q in range(len(CENTERS))], float)
+                ok = ~np.isnan(profiles[c][:, 0]) & (b_px > 0)
+                if ok.any():
+                    ok_hi = ok.copy()
+                    ok_hi[0] = False
+                    use = ok_hi if (ok_hi.any() and b_px[ok_hi].sum() >= 0.25 * b_px[ok].sum()) else ok
+                    cons = np.average(profiles[c][use], axis=0, weights=b_px[use])
+                    cov_c, cov_prof = cover_color[c]
+                    dist = float(np.hypot(*(cov_c - cons)))
+                    cons_mag, cov_mag = float(np.hypot(*cons)), float(np.hypot(*cov_c))
+                    hdiff = _hue_diff(cov_c, cons) if cons_mag >= 4.0 else 180.0
+                    if dist >= COVER_HAIR_DRIFT_DIST and (
+                        hdiff >= COVER_HAIR_DRIFT_HUE or cons_mag < COVER_HAIR_WASHED_RATIO * cov_mag
+                    ):
+                        profiles[c] = cov_prof
+                        cover_overrides.add(c)
+                        use_anchor = True
+            if use_anchor:
                 p95_own = float(np.percentile(own[[i for i, h in enumerate(heads) if h.character == c], c], 95))
                 hi_sim = max(BLACK_SIMILARITY_FLOOR, min(BLACK_SIMILARITY, p95_own - TOP_SLACK))
                 lo_sim = min(BLACK_NEIGHBOR_SIMILARITY, hi_sim - (BLACK_SIMILARITY - BLACK_NEIGHBOR_SIMILARITY))
-                black_gates[c] = (hi_sim, lo_sim)
+                anchor_gates[c] = (hi_sim, lo_sim)
                 seeds = [i for i in c_idx if own[i, c] >= hi_sim]
                 if len(seeds) >= BLACK_PROTO_MIN:
                     proto = unit_f[seeds].mean(0)
@@ -484,6 +565,13 @@ def plan(
                 norm = float(np.linalg.norm(proto))
                 if norm > 0:
                     gray_protos[c] = (proto / norm).astype(np.float32)
+    # On single-cover archives with a recurring second character (e.g. c1cd1d, 11597e), add the
+    # 2-means competitor centroid to `gray_protos` so off-tone close-up checks have a real margin.
+    if len(covers) == 1 and cover_overrides:
+        synth = _single_cover_targets(features, covers[0])
+        if synth is not None:
+            gray_protos[-1] = synth[1].astype(np.float32)
+    anchored = set(black) | cover_overrides
     pages = np.asarray([h.page for h in heads])
     pair = unit_f @ unit_f.T
     pair[pages[:, None] == pages[None, :]] = -np.inf
@@ -494,17 +582,29 @@ def plan(
         c = h.character
         if h.tone is None:
             continue
-        if c in profiles and ranges[c][0] <= h.tone <= ranges[c][1]:
+        in_range = c in profiles and ranges[c][0] <= h.tone <= ranges[c][1]
+        off_range_ok = False
+        if not in_range and c in cover_overrides and c in gray_protos:
+            sim_c = float(unit_f[i] @ gray_protos[c])
+            other_max = max((float(unit_f[i] @ p) for o, p in gray_protos.items() if o != c), default=-1.0)
+            has_comp = other_max > -1.0
+            if (
+                sim_c >= BLACK_PROTO_SIM
+                and sim_c - other_max >= COVER_OUT_OF_RANGE_MARGIN
+                and (has_comp or own[i, c] >= anchor_gates[c][0])
+            ):
+                off_range_ok = True
+        if in_range or off_range_ok:
             if matches(h.bands, profiles[c]) and not has_partial_streak(h.samples, profiles[c]):
                 continue
-            if c not in black and _is_neutral_dark(h) and not has_partial_streak(h.samples, profiles[c]):
+            if c not in anchored and _is_neutral_dark(h) and not has_partial_streak(h.samples, profiles[c]):
                 continue
             support = np.mean([matches(heads[j].bands, profiles[c]) for j in h.neighbors]) if h.neighbors else 0
-            black_ok = False
-            if c in black:
-                hi_sim, lo_sim = black_gates[c]
+            anchor_ok = off_range_ok
+            if not anchor_ok and c in anchored:
+                hi_sim, lo_sim = anchor_gates[c]
                 if own[i, c] >= hi_sim:
-                    black_ok = True
+                    anchor_ok = True
                 elif c in gray_protos:
                     sim_c = float(unit_f[i] @ gray_protos[c])
                     other_max = max(
@@ -512,8 +612,8 @@ def plan(
                         default=-1.0,
                     )
                     if sim_c >= BLACK_PROTO_SIM and sim_c - other_max >= BLACK_PROTO_MARGIN:
-                        black_ok = True
-                if not black_ok and own[i, c] >= lo_sim and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
+                        anchor_ok = True
+                if not anchor_ok and own[i, c] >= lo_sim and len(h.neighbors) >= BLACK_NEIGHBOR_MIN:
                     hi_strong = sum(
                         heads[j].character == c
                         and own[j, c] >= hi_sim
@@ -522,8 +622,8 @@ def plan(
                         and pair[i, j] >= BLACK_NEIGHBOR_PAIR
                         for j in h.neighbors
                     )
-                    black_ok = hi_strong >= BLACK_NEIGHBOR_SHARE * len(h.neighbors)
-            if support >= SUPPORT or black_ok:
+                    anchor_ok = hi_strong >= BLACK_NEIGHBOR_SHARE * len(h.neighbors)
+            if (in_range and support >= SUPPORT) or anchor_ok:
                 todo.setdefault(h.page, []).append((h.box, c))
             continue
         # Heads of a small cover character (< MIN_HEADS) stay untouched; unassigned heads and
@@ -566,6 +666,7 @@ class _PreparedRef:
     covers: list[np.ndarray]
     black: dict[int, np.ndarray]  # index inside `covers` -> chroma
     garments: list[list]
+    cover_color: dict[int, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
 
 
 @dataclass
@@ -643,6 +744,12 @@ class HairFixer:
 
     def _prepare_ref(self, ref: Image.Image, do_clothes: bool) -> _PreparedRef:
         from main.colorizer import clothes as C
+        from main.colorizer.skin_hints import (
+            MIN_REFERENCE_SKIN,
+            SEG_ALL_SKIN,
+            is_natural_skin_chroma,
+            reference_chroma,
+        )
 
         heads_model, segmenter, ccip = self._models()
         rgb = ref.convert("RGB")
@@ -652,15 +759,22 @@ class HairFixer:
         ref_labels = segmenter.labels(rgb)
         ref_hair = ref_labels == SEG_HAIR
         ycc = np.asarray(rgb.convert("YCbCr"), np.float32)
+        skin_share, scb, scr = reference_chroma(rgb, np.isin(ref_labels, SEG_ALL_SKIN))
+        natural_cover = skin_share >= MIN_REFERENCE_SKIN and is_natural_skin_chroma(scb, scr)
         regions = [hair_region(ref_hair, box) for box in boxes]
         garments = C.cover_garments(ref_labels, ycc, boxes) if do_clothes else [[] for _ in boxes]
-        covers, black = [], {}
+        covers, black, cover_color = [], {}, {}
         for i, box in enumerate(boxes):
-            chroma = black_hair(ycc, regions[i], regions[:i] + regions[i + 1 :])
+            others = regions[:i] + regions[i + 1 :]
+            chroma = black_hair(ycc, regions[i], others)
             if chroma is not None:
                 black[len(covers)] = chroma
+            else:
+                cov_c = cover_hair(ycc, regions[i], others, natural_cover=natural_cover)
+                if cov_c is not None:
+                    cover_color[len(covers)] = cov_c
             covers.append(ccip.feature(rgb.crop(tuple(int(v) for v in box[:4]))))
-        return _PreparedRef(covers, black, garments)
+        return _PreparedRef(covers, black, garments, cover_color)
 
     def _prepare_page(self, page: Image.Image, do_clothes: bool) -> _PreparedPage:
         heads_model, segmenter, ccip = self._models()
@@ -720,7 +834,7 @@ class HairFixer:
         black_override: bool = True,
     ) -> dict[int, Image.Image]:
         t = time.perf_counter()
-        covers, cover_pages, black, garments = [], [], {}, []
+        covers, cover_pages, black, cover_color, garments = [], [], {}, {}, []
         ref_ok = prefetch is not None and (not do_clothes or prefetch.clothes)
         for r_idx, ref in enumerate(references):
             prep_ref = prefetch.refs.get(r_idx) if ref_ok else None
@@ -733,6 +847,8 @@ class HairFixer:
             if black_override:
                 for local_i, chroma in prep_ref.black.items():
                     black[offset + local_i] = chroma
+                for local_i, cov_c in prep_ref.cover_color.items():
+                    cover_color[offset + local_i] = cov_c
         if not covers:
             return {}
         do_clothes = do_clothes and any(g.anchor for gs in garments for g in gs)
@@ -772,7 +888,11 @@ class HairFixer:
         if len(heads) < 2:
             return {}
 
-        todo, profiles = plan(heads, np.stack(covers), black, cover_pages=cover_pages) if do_hair else ({}, {})
+        todo, profiles = (
+            plan(heads, np.stack(covers), black, cover_pages=cover_pages, cover_color=cover_color)
+            if do_hair
+            else ({}, {})
+        )
         fixed = {}
         for index, items in todo.items():
             page = gray(index)
