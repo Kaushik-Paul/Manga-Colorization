@@ -51,7 +51,7 @@ from main.colorizer.postprocess import (
     reference_palette,
     restore_original_detail,
 )
-from main.colorizer.skin_hints import cpu_threads, reuse_labels
+from main.colorizer.skin_hints import cpu_threads, reuse_heads, reuse_labels
 from main.references import filter_reference_pages, is_color_page, pick_bootstrap_references
 from main.storage import Layout, Storage, check_file_name, colored_name, read_json, write_json
 
@@ -680,7 +680,7 @@ class Worker:
             job = self.store.get(job_id)
             fixes = job.options.hair_fix or job.options.clothes_fix
             reuse = self.skin_hinter and self.hair_fixer and job.options.skin_hints and fixes
-            with reuse_labels() if reuse else nullcontext():
+            with (reuse_labels() if reuse else nullcontext()), (reuse_heads() if reuse else nullcontext()):
                 self._run(job_id)
         except Cancelled:
             self.store.clear_cancel(job_id)

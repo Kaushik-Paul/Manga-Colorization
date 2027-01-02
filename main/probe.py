@@ -26,7 +26,7 @@ from main.colorizer.postprocess import (
     reference_palette,
     restore_original_detail,
 )
-from main.colorizer.skin_hints import HEAD_SCORE, get_skin_hinter
+from main.colorizer.skin_hints import HEAD_SCORE, get_skin_hinter, reuse_heads, reuse_labels
 from main.config import settings
 from main.gpu import (
     BACKEND,
@@ -239,20 +239,21 @@ def skin_hint_inputs(page_files, reference_files, api_key=""):
     out_dir = Path(tempfile.mkdtemp(prefix="skin_inputs_"))
     files, report = [], {"flat": list(color.flat), "ramp": color.ramp.tolist(), "pages": {}}
     dark_tones: list[float] = []
-    for name, img in pages:
-        stem, rgb = Path(name).stem, img.convert("RGB")
-        page_tones = list(dark_tones)
-        boxes, labels, dark = hinter.inputs(rgb, dark_tones=dark_tones)
-        Image.fromarray(labels).save(out_dir / f"{stem}_labels.png")
-        Image.fromarray(dark.astype("uint8") * 255).save(out_dir / f"{stem}_dark.png")
-        character = (_segmenter().mask(rgb) * 255).round().astype("uint8")
-        Image.fromarray(character).save(out_dir / f"{stem}_character.png")
-        files += [str(out_dir / f"{stem}_{kind}.png") for kind in ("labels", "dark", "character")]
-        hint = hinter.hint(rgb, color, dark_tones=page_tones)
-        if hint is not None:
-            hint.save(out_dir / f"{stem}_hint.png")
-            files.append(str(out_dir / f"{stem}_hint.png"))
-        report["pages"][name] = [[int(v) for v in b[:4]] + [b[4], round(float(b[5]), 3)] for b in boxes]
+    with reuse_labels(), reuse_heads():
+        for name, img in pages:
+            stem, rgb = Path(name).stem, img.convert("RGB")
+            page_tones = list(dark_tones)
+            boxes, labels, dark = hinter.inputs(rgb, dark_tones=dark_tones)
+            Image.fromarray(labels).save(out_dir / f"{stem}_labels.png")
+            Image.fromarray(dark.astype("uint8") * 255).save(out_dir / f"{stem}_dark.png")
+            character = (_segmenter().mask(rgb) * 255).round().astype("uint8")
+            Image.fromarray(character).save(out_dir / f"{stem}_character.png")
+            files += [str(out_dir / f"{stem}_{kind}.png") for kind in ("labels", "dark", "character")]
+            hint = hinter.hint(rgb, color, dark_tones=page_tones)
+            if hint is not None:
+                hint.save(out_dir / f"{stem}_hint.png")
+                files.append(str(out_dir / f"{stem}_hint.png"))
+            report["pages"][name] = [[int(v) for v in b[:4]] + [b[4], round(float(b[5]), 3)] for b in boxes]
     return files, json.dumps(report)
 
 

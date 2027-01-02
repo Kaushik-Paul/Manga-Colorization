@@ -627,6 +627,86 @@ def test_label_cache_distinguishes_dimensions_and_falls_back_at_capacity(monkeyp
     assert calls == [(8, 6), (6, 8), (6, 8)]
 
 
+def test_head_cache_reuses_exact_inputs_empty_results_preserves_order_and_skips_errors(monkeypatch):
+    import pytest
+
+    detector = object.__new__(sh.BodyPartDetector)
+    detector.cache_detections = True
+    other_detector = object.__new__(sh.BodyPartDetector)
+    other_detector.cache_detections = True
+    uncached = object.__new__(sh.BodyPartDetector)
+    uncached.cache_detections = False
+
+    ordered_boxes = [(10, 20, 40, 50, "head", 0.92), (60, 10, 90, 40, "head", 0.61)]
+    calls = []
+    fail_once = {"flag": True}
+
+    def fake_detect(rgb, conf):
+        calls.append((rgb.size, rgb.getpixel((0, 0)), conf))
+        if rgb.getpixel((0, 0)) == (1, 1, 1) and fail_once["flag"]:
+            fail_once["flag"] = False
+            raise RuntimeError("transient onnx error")
+        if rgb.getpixel((0, 0)) == (2, 2, 2):
+            return []  # empty detection must be cached too
+        return list(ordered_boxes)
+
+    monkeypatch.setattr(detector, "_detect", fake_detect)
+    monkeypatch.setattr(other_detector, "_detect", fake_detect)
+    monkeypatch.setattr(uncached, "_detect", fake_detect)
+
+    img_a = Image.new("RGB", (8, 6), (100, 100, 100))
+    img_a_gray = Image.new("L", (8, 6), 100)
+    img_transposed = Image.new("RGB", (6, 8), (100, 100, 100))
+    img_empty = Image.new("RGB", (8, 6), (2, 2, 2))
+    img_fail = Image.new("RGB", (8, 6), (1, 1, 1))
+
+    # Outside reuse_heads(): never caches.
+    assert detector.detect(img_a, conf=sh.HEAD_SCORE) == ordered_boxes
+    assert detector.detect(img_a, conf=sh.HEAD_SCORE) == ordered_boxes
+    assert len(calls) == 2
+    calls.clear()
+
+    with sh.reuse_heads():
+        # Exact hit preserves box order; mutating returned list cannot corrupt cache.
+        first = detector.detect(img_a, conf=sh.HEAD_SCORE)
+        assert first == ordered_boxes
+        first.clear()
+        assert detector.detect(img_a, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert detector.detect(img_a_gray, conf=sh.HEAD_SCORE) == ordered_boxes  # L -> same RGB bytes
+        assert len(calls) == 1
+
+        # Empty detection [] is cached and reused without recomputing.
+        assert detector.detect(img_empty, conf=sh.HEAD_SCORE) == []
+        assert detector.detect(img_empty, conf=sh.HEAD_SCORE) == []
+        assert len(calls) == 2
+
+        # Different dimensions, different conf, or different detector instance miss cleanly.
+        assert detector.detect(img_transposed, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert detector.detect(img_a, conf=0.3) == ordered_boxes
+        assert other_detector.detect(img_a, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert len(calls) == 5
+
+        # Non-head detector (cache_detections=False) bypasses the cache completely.
+        assert uncached.detect(img_a, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert uncached.detect(img_a, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert len(calls) == 7
+
+        # Failed calls are never cached; retry succeeds and then caches.
+        with pytest.raises(RuntimeError, match="transient"):
+            detector.detect(img_fail, conf=sh.HEAD_SCORE)
+        assert detector.detect(img_fail, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert detector.detect(img_fail, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert len(calls) == 9
+
+        # At capacity, existing entries still hit while new entries recompute cleanly.
+        sh._head_cache.get().max_entries = len(sh._head_cache.get().entries)
+        extra = Image.new("RGB", (8, 6), (55, 55, 55))
+        assert detector.detect(img_a, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert detector.detect(extra, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert detector.detect(extra, conf=sh.HEAD_SCORE) == ordered_boxes
+        assert len(calls) == 11
+
+
 def test_hint_mask_rebuilds_the_hint_from_saved_inputs():
     page = Image.new("RGB", (200, 300), (200, 200, 200))
     labels = np.full((300, 200), sh.SEG_SKIN, np.uint8)
