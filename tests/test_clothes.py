@@ -85,6 +85,14 @@ def test_group_covers_and_characters():
     # Two similar heads on the SAME cover page (overlapping night-lit faces) stay separate characters.
     assert C.group_covers(np.stack([a, a + 0.1 * b, b]), ref_pages=[0, 0, 1]) == [0, 1, 2]
     assert C.group_covers(np.stack([a, a + 0.1 * b, b]), ref_pages=[0, 1, 1]) == [0, 0, 2]
+    # Multiple thumbnails of the same character on a second promo page (978031 p81) all merge into
+    # the primary cover head when both cross-page and same-page similarities >= MERGE, while two
+    # dissimilar heads on the same page stay blocked from transitive merging.
+    assert C.group_covers(np.stack([a, a + 0.1 * b, a - 0.1 * b]), ref_pages=[0, 1, 1]) == [0, 0, 0]
+    x = np.array([1.0, 0.0, 0.0, 0.0], np.float32)
+    y = np.array([0.5, np.sqrt(0.75), 0.0, 0.0], np.float32)
+    mid = (x + y) / np.linalg.norm(x + y)  # mid @ x == mid @ y == 0.866 >= 0.75, x @ y == 0.5 < 0.75
+    assert C.group_covers(np.stack([mid, x, y]), ref_pages=[0, 1, 1]) == [0, 0, 2]
     rng = np.random.default_rng(0)
     feats = np.vstack([a + 0.05 * rng.standard_normal((8, 4)), b + 0.05 * rng.standard_normal((8, 4))])
     tones = [40.0] * 7 + [200.0] + [100.0] * 8  # one of her heads has blond hair: someone else
