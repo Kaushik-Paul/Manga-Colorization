@@ -447,3 +447,62 @@ def test_plan_local_consensus_tolerates_moderate_neighbor_spread():
     heads.append(H._Head(21, (0, 0, 10, 10, "head", 0.9), char2, blue, 70.0))
     todo, _ = H.plan(heads, cover[None])
     assert 21 in todo and all(p not in todo for p in range(15, 21))
+
+
+def test_cover_hair_extracts_unshared_colored_hair_and_skips_ambient_or_neutral():
+    # Purple cover hair (Cb=+12, Cr=+10, Y=100) with a white specular highlight in band 2 (Y=150)
+    # and a tiny skin-bleed patch in band 3 (Y=190).
+    ycc = np.zeros((120, 120, 3), np.float32)
+    ycc[..., 0] = 100.0
+    ycc[..., 1] = 128.0 + 12.0
+    ycc[..., 2] = 128.0 + 10.0
+    ycc[80:105, :100, 0] = 150.0  # 2500 px neutral highlight in band 2
+    ycc[80:105, :100, 1] = 128.0
+    ycc[80:105, :100, 2] = 128.0
+    ycc[105:110, :100, 0] = 190.0  # 500 px pink edge bleed in band 3 (< BLACK_PIXELS)
+    ycc[105:110, :100, 1] = 128.0 - 15.0
+    ycc[105:110, :100, 2] = 128.0 + 20.0
+    region = np.zeros((120, 120), bool)
+    region[:110, :100] = True
+    res = H.cover_hair(ycc, region, [], natural_cover=True)
+    assert res is not None
+    chroma, prof = res
+    assert np.allclose(chroma, (12.0, 10.0), atol=1.0)
+    assert np.allclose(prof[1], (12.0, 10.0), atol=1.0)
+    assert np.allclose(prof[2], (0.0, 0.0), atol=1.0)  # clean neutral highlight preserved
+    assert np.allclose(prof[3], (12.0, 10.0), atol=1.0)  # noisy band-3 bleed falls back to overall
+    # Ambient-tinted / night-lit cover, shared hair, black hair, and neutral hair all return None.
+    assert H.cover_hair(ycc, region, [], natural_cover=False) is None
+    assert H.cover_hair(ycc, region, [region], natural_cover=True) is None
+    black_ycc = ycc.copy()
+    black_ycc[..., 0] = 20.0
+    assert H.cover_hair(black_ycc, region, [], natural_cover=True) is None
+    neutral_ycc = ycc.copy()
+    neutral_ycc[..., 1], neutral_ycc[..., 2] = 128.0 + 2.0, 128.0 + 2.0
+    assert H.cover_hair(neutral_ycc, region, [], natural_cover=True) is None
+
+
+def test_plan_colored_cover_overrides_drifted_consensus_and_catches_off_tone_closeups():
+    rng = np.random.default_rng(23)
+    cover = np.array([1.0, 0.0, 0.0, 0.0], np.float32)
+    lead = np.array([0.75, 0.66, 0.0, 0.0], np.float32)
+    man = np.array([0.15, 0.0, 0.98, 0.0], np.float32)
+    box = (0, 0, 10, 10, "head", 0.9)
+    brown = [(500, -4.0, 12.0), (500, -10.0, 22.0), (500, -12.0, 24.0), (500, -12.0, 22.0), (0, 0.0, 0.0)]
+    purple = np.array([12.0, 10.0], np.float32)
+    purple_prof = np.tile(purple, (len(H.CENTERS), 1))
+    # 18 solid-black-drawn heroine heads drifted brown + 1 light-screentone close-up (tone=175)
+    # + 12 male heads (different character, 2-means competitor).
+    heads = [H._Head(i, box, lead + 0.01 * rng.standard_normal(4), brown, 15.0) for i in range(18)]
+    heads.append(H._Head(30, box, lead, brown, 175.0))  # off-tone close-up (outside <= 85)
+    heads += [H._Head(40 + i, box, man + 0.01 * rng.standard_normal(4), brown, 150.0) for i in range(12)]
+    todo, profs = H.plan(heads, cover[None], cover_color={0: (purple, purple_prof)})
+    assert np.allclose(profs[0][1], purple)
+    assert all(i in todo for i in range(18))
+    assert 30 in todo  # off-tone close-up caught via strict prototype margin against man cluster
+    assert all(40 + i not in todo for i in range(12))  # male heads untouched
+
+    # When consensus ALREADY matches the cover hue (brown cover -> brown pages), no override fires.
+    brown_cov = np.array([-10.0, 20.0], np.float32)
+    todo_match, _ = H.plan(heads, cover[None], cover_color={0: (brown_cov, np.tile(brown_cov, (len(H.CENTERS), 1)))})
+    assert len(todo_match) == 0
