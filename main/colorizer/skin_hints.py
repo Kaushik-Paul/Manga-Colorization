@@ -708,14 +708,20 @@ def censor_hair_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> 
 
 
 def censor_skin_mask(gray: np.ndarray, boxes: list[Box], labels: np.ndarray) -> np.ndarray:
-    """Genitals and mosaics inside `anime_censor_detection` (`pussy`/`penis`) boxes: an inscribed
-    ellipse per box (corners often land on clothes or pubic hair), excluding AnimeSeg hair, face
-    parts and clothes (`CENSOR_SKIN_SKIP`, keeping class 11 where AnimeSeg puts penises) and solid
-    dark ink/bars (`blur < FALLBACK_TONES[0]`)."""
+    """Genitals, mosaics and bare nipples inside `anime_censor_detection` (`pussy`/`penis` >=
+    `CENSOR_SCORE`, `nipple_f` >= `NIPPLE_SCORE`) boxes: an inscribed ellipse per box (corners
+    often land on clothes or pubic hair), excluding AnimeSeg hair, face parts and clothes
+    (`CENSOR_SKIN_SKIP`, keeping class 0 and class 11 where AnimeSeg puts penises and shaded
+    areolas) and solid dark ink/bars (`blur < FALLBACK_TONES[0]`)."""
     import cv2  # on the Space only (requirements.txt)
 
     h, w = gray.shape
-    found = [b for b in boxes if b[4] in CENSOR_LABELS and b[5] >= CENSOR_SCORE]
+    found = [
+        b
+        for b in boxes
+        if (b[4] in CENSOR_LABELS and b[5] >= CENSOR_SCORE)
+        or (b[4] == NIPPLE_LABEL and b[5] >= NIPPLE_SCORE)
+    ]
     if not found:
         return np.zeros((h, w), bool)
     blur = cv2.GaussianBlur(np.ascontiguousarray(gray, np.uint8), (0, 0), 1.5 * w / 1200)
