@@ -1306,6 +1306,19 @@ Read the part you need before a quality change or experiment, and add new findin
       peach (zero cross-panel leak), `07c0d6 p25` bare thighs → warm peach, `07c0d6 p51` clothed
       control 100 % identical; `09f31d p38` lavender bare belly → clean warm peach, `09f31d p13`
       golden blonde hair 100 % preserved.
+- **2027-01-02 CPU optimization: reuse `anime_head_detection` results — PR #173 (Space `5ca499aa`,
+  0.00 s GPU quota):**
+  - `SkinHinter.dark_bodies` and `HairFixer` / `HairPrefetch` both call `head_detector().detect(...,
+    conf=HEAD_SCORE)` (~449 ms/page on 2 vCPU). Added opt-in `cache_detections=True` on
+    `head_detector()` (non-head `BodyPartDetector` instances bypass hashing completely) and per-job
+    thread-safe `reuse_heads()` keyed by `(detector, size, sha256(rgb), float(conf))`, caching
+    successful results including empty `[]` in exact box order, skipping errors, bounded at 2048
+    entries, and resetting cleanly on job end or resume (`main/colorizer/skin_hints.py`,
+    `main/jobs.py`, `main/probe.py`).
+  - Live 0-GPU verification on Space `5ca499aa`: `a310f8` p13–16 matched 16/16 `/skin_hint_inputs`
+    output files and JSON report byte-for-byte (warm wall time `76.40 s → 67.78 s`); dark-skinned
+    `Netorase Apart` (`95fb8f` p10/13/15/18) logged `Head detector reused 4 results, cached 4` and
+    `AnimeSeg reused 4 label maps, cached 4`.
 
 The full experiment history with numbers was in `FEASIBILITY.md` (and the original product plan
 in `PLAN.md`). Both were removed once this summary replaced them; read them with

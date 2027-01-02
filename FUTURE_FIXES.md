@@ -29,13 +29,16 @@ The censor detector (2026-12-19) adds about 0.6 s of skin-hint CPU per page. The
 On 2026-12-19 the same ZIP took 443.6 s worker time, 135.4 s GPU function time and 147.6 s of Hub
 quota (3.28 s/page). The extra worker time is the clothes fix plus the censor detector (not timed
 apart); the GPU pass is unchanged.
+On 2027-01-02, [PR #173](https://github.com/Kaushik-Paul/Manga-Colorization/pull/173) (Space `5ca499aa`)
+added per-job head detection reuse (`reuse_heads()`, saving ~0.45 s/page on every dark-tagged page shared
+between `SkinHinter.dark_bodies` and `HairFixer`/`HairPrefetch`, plus `reuse_labels()`/`reuse_heads()` in
+`/skin_hint_inputs`). Verified live at 0.00 s GPU quota: `a310f8` p13–16 matched 16/16 files and JSON
+byte-for-byte (`76.40 s → 67.78 s` warm `/skin_hint_inputs`), and dark-skinned `Netorase Apart` (`95fb8f`
+p10/13/15/18) logged `Head detector reused 4 results, cached 4` and `AnimeSeg reused 4 label maps, cached 4`.
 
 ## CPU experiments · untested
 
-1. **Reuse head detections.** `SkinHinter.dark_bodies` and `HairFixer._fix` use the same detector
-   and threshold. If timing warrants it, cache successful results per job, including empty
-   detections. Match exact inputs, preserve box order and recompute on a miss or resume.
-2. **Check double encoding.** The hair and clothes fixes re-encode changed JPEG/WebP pages.
+1. **Check double encoding.** The hair and clothes fixes re-encode changed JPEG/WebP pages.
    Inspect text and screentones outside the fixed regions. Only test temporary lossless intermediates if damage is
    visible. Measure disk use, CPU time and output size, and preserve resume behavior.
 
