@@ -304,7 +304,15 @@ POOL_COLOR = SkinColor()
 class BodyPartDetector:
     """A deepghs YOLOv8 ONNX detector; by default booru_yolo (body parts), `head_detector()` for heads."""
 
-    def __init__(self, repo: str = YOLO_REPO, model: str = YOLO_MODEL, revision: str = YOLO_REVISION) -> None:
+    cache_detections: bool = False
+
+    def __init__(
+        self,
+        repo: str = YOLO_REPO,
+        model: str = YOLO_MODEL,
+        revision: str = YOLO_REVISION,
+        cache_detections: bool = False,
+    ) -> None:
         t = time.perf_counter()
         path = hf_hub_download(repo, f"{model}/model.onnx", revision=revision)
         self.session = _session(path)
@@ -317,11 +325,28 @@ class BodyPartDetector:
             self.labels = [names[str(i)].strip("'\"") for i in range(len(names))]
         imgsz = meta.get("imgsz")
         self.infer_size = tuple(json.loads(imgsz)) if imgsz else (640, 640)
+        self.cache_detections = cache_detections
         self._lock = threading.Lock()
         log.info("%s loaded in %.1fs (input %s)", model, time.perf_counter() - t, self.infer_size)
 
     def detect(self, image: Image.Image, conf: float = MIN_SCORE) -> list[Box]:
-        rgb = image.convert("RGB")
+        rgb = image if image.mode == "RGB" else image.convert("RGB")
+        cache = _head_cache.get() if self.cache_detections else None
+        if cache is None:
+            return self._detect(rgb, conf)
+        key = (self, rgb.size, hashlib.sha256(rgb.tobytes()).digest(), float(conf))
+        with cache.lock:
+            cached = cache.entries.get(key)
+            if cached is not None:
+                cache.hits += 1
+                return list(cached)
+        boxes = self._detect(rgb, conf)
+        with cache.lock:
+            if len(cache.entries) < cache.max_entries and key not in cache.entries:
+                cache.entries[key] = tuple(boxes)
+        return list(boxes)
+
+    def _detect(self, rgb: Image.Image, conf: float) -> list[Box]:
         data = np.asarray(rgb.resize(self.infer_size), np.float32).transpose(2, 0, 1)[None] / 255.0
         with self._lock:
             (output,) = self.session.run(["output0"], {"images": data})
@@ -336,7 +361,7 @@ class BodyPartDetector:
 
 
 def head_detector() -> BodyPartDetector:
-    return BodyPartDetector(HEAD_REPO, HEAD_MODEL, HEAD_REVISION)
+    return BodyPartDetector(HEAD_REPO, HEAD_MODEL, HEAD_REVISION, cache_detections=True)
 
 
 # ---- WD14 tagger (dark skin) ----
@@ -463,6 +488,30 @@ class _LabelCache:
 
 
 _label_cache: ContextVar[_LabelCache | None] = ContextVar("label_cache", default=None)
+
+
+@dataclass
+class _HeadCache:
+    # Successful head detections (including empty lists) for one worker run; recomputed on a miss or resume.
+    entries: dict[tuple, tuple[Box, ...]] = field(default_factory=dict)
+    max_entries: int = 2048
+    hits: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+_head_cache: ContextVar[_HeadCache | None] = ContextVar("head_cache", default=None)
+
+
+@contextmanager
+def reuse_heads():
+    """Share exact head detections between skin hints and hair/clothes correction for one worker run."""
+    cache = _HeadCache()
+    token = _head_cache.set(cache)
+    try:
+        yield
+    finally:
+        _head_cache.reset(token)
+        log.info("Head detector reused %d results, cached %d", cache.hits, len(cache.entries))
 
 
 @contextmanager

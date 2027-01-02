@@ -606,6 +606,70 @@ def test_animeseg_reuses_exact_labels_across_stages_only_within_job(env):
         assert [call["pages"] for call in gpu.calls] == [4, 2]
 
 
+def test_head_detector_reuses_exact_boxes_across_stages_only_within_job(env):
+    from main.colorizer.skin_hints import HEAD_SCORE, BodyPartDetector
+
+    class HeadDetector(BodyPartDetector):
+        cache_detections = True
+
+        def __init__(self):
+            self.calls = 0
+
+        def _detect(self, rgb, conf):
+            self.calls += 1
+            tone = int(np.asarray(rgb)[0, 0, 0])
+            if tone % 2:
+                return []
+            return [(10, 10, 50, 50, "head", 0.91), (60, 10, 90, 40, "head", 0.72)]
+
+    heads = HeadDetector()
+    expected = []
+
+    class Hinter(FakeHinter):
+        def hint(self, page, color):
+            expected.append(heads.detect(page, conf=HEAD_SCORE))
+            return super().hint(page, color)
+
+    class Fixer:
+        def fix(self, pages, gray, colored, references, hair=True, clothes=True):
+            for i, boxes in zip(pages, expected, strict=True):
+                assert heads.detect(gray(i).convert("RGB"), conf=HEAD_SCORE) == boxes
+            expected.clear()
+            return {}
+
+    _, store, tmp = env
+    for n in (1, 2):
+        job = store.create(make_archive(tmp / "upload.zip", n_gray=6), NAME, JobOptions())
+        gpu = FakeGpu()
+        run_all(store, gpu, tmp, skin_hinter=Hinter(), hair_fixer=Fixer())
+        assert store.get(job.id).status == jobs.DONE
+        assert heads.calls == 6 * n
+        assert [call["pages"] for call in gpu.calls] == [4, 2]
+
+    # Resume starts a fresh cache: chunk 0 pages were finished in run 1 and are recomputed cleanly on resume.
+    heads.calls = 0
+    expected.clear()
+    job3 = store.create(make_archive(tmp / "resume_heads.zip", n_gray=6), "r.zip", JobOptions())
+    Worker(
+        store, PausingGpu(store, job3.id), tmp / "work", chunk_size=4, skin_hinter=Hinter(), hair_fixer=Fixer()
+    ).run_job(job3.id)
+    assert store.get(job3.id).status == jobs.CANCELLED
+    assert 4 <= heads.calls <= 6  # chunk 0 plus any chunk-1 pages prefetched during GPU 0
+    heads.calls = 0
+    store.retry(job3.id)
+
+    class ResumeFixer:
+        def fix(self, pages, gray, colored, references, hair=True, clothes=True):
+            for i in pages:
+                heads.detect(gray(i).convert("RGB"), conf=HEAD_SCORE)
+            return {}
+
+    run_all(store, FakeGpu(), tmp, skin_hinter=Hinter(), hair_fixer=ResumeFixer())
+    assert store.get(job3.id).status == jobs.DONE
+    # Run 2: 2 calls in Hinter (chunk 1) + 4 calls in ResumeFixer (chunk 0 recomputed; chunk 1 hit cache) = 6.
+    assert heads.calls == 6
+
+
 def test_cpu_prep_and_postprocess_overlap_with_gpu(env):
     """Chunk N+1's skin hints and chunk N-1's postprocess run while the GPU processes chunk N."""
     import threading
