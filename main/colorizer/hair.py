@@ -138,6 +138,7 @@ LOCAL_MIN_HEADS = 5  # same-tone cross-page neighbors needed to form a local hai
 LOCAL_NEAR = 16.0  # minimum chroma drift from the local profile (clear drift only)
 LOCAL_AGREE = 0.5  # share of those neighbors that must match their own consensus profile
 NEUTRAL_DARK_CHROMA = 8.0  # solid-black hair already this neutral is never pulled toward warmer neighbors
+SPARSE_HAIR_SHARE = 0.05  # head box below this grayscale AnimeSeg hair share retries on colored page/crop
 
 
 def ccip_crop(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -776,6 +777,72 @@ class HairFixer:
             covers.append(ccip.feature(rgb.crop(tuple(int(v) for v in box[:4]))))
         return _PreparedRef(covers, black, garments, cover_color)
 
+    @staticmethod
+    def _head_tone(hair: np.ndarray, skin: np.ndarray, g: np.ndarray, box: Box) -> float | None:
+        region = hair_region(hair, box)
+        tone = hair_tone(hair, g, box) if region.sum() >= MIN_HAIR else None
+        x1, y1, x2, y2 = (max(0, int(v)) for v in box[:4])
+        in_skin = skin[y1:y2, x1:x2]
+        in_hair = hair[y1:y2, x1:x2]
+        if tone is not None and in_skin.sum() >= 0.1 * in_skin.size and in_hair.mean() < SKIN_TONE_MIN_HAIR:
+            if abs(float(np.median(g[y1:y2, x1:x2][in_skin])) - tone) < SKIN_TONE_GAP:
+                tone = None  # sparse hair drawn in the skin's tone: AnimeSeg can't tell them apart
+        return tone
+
+    @staticmethod
+    def _is_sparse_head(hair: np.ndarray, box: Box) -> bool:
+        x1, y1, x2, y2 = (max(0, int(v)) for v in box[:4])
+        in_box = hair[y1:y2, x1:x2]
+        if not in_box.size:
+            return False
+        return float(in_box.mean()) < SPARSE_HAIR_SHARE or int(hair_region(hair, box).sum()) < MIN_HAIR
+
+    @classmethod
+    def _augment_sparse_hair(
+        cls,
+        page: Image.Image,
+        colored_page: Image.Image,
+        boxes: list[Box],
+        hair: np.ndarray,
+        segmenter,
+    ) -> tuple[np.ndarray, np.ndarray | None, bool]:
+        """When full-page grayscale AnimeSeg misses a close-up or rotated head (`0 px` or sparse
+        hair inside its box, e.g. fce53c p9/p12/p27/p35, 978031 p34), retry on the colored page
+        and, if still sparse, on a padded crop around that head. Costs zero extra calls on normal
+        pages."""
+        if not any(cls._is_sparse_head(hair, b) for b in boxes):
+            return hair, None, False
+        h, w = hair.shape
+        col_rgb = colored_page.convert("RGB")
+        if col_rgb.size != (w, h):
+            col_rgb = col_rgb.resize((w, h), Image.BILINEAR)
+        col_labels = segmenter.labels(col_rgb)
+        if col_labels.shape != (h, w):
+            return hair, None, False
+        aug_hair = hair | (col_labels == SEG_HAIR)
+        aug_skin = np.isin(col_labels, SEG_SKIN_FACE)
+        gray_rgb = page.convert("RGB")
+        if gray_rgb.size != (w, h):
+            gray_rgb = gray_rgb.resize((w, h), Image.BILINEAR)
+        for box in boxes:
+            if not cls._is_sparse_head(aug_hair, box):
+                continue
+            x1, y1, x2, y2 = box[:4]
+            bw, bh = x2 - x1, y2 - y1
+            cx1, cy1 = int(max(0, x1 - 0.6 * bw)), int(max(0, y1 - 0.5 * bh))
+            cx2, cy2 = int(min(w, x2 + 0.6 * bw)), int(min(h, y2 + 1.0 * bh))
+            if cx2 <= cx1 or cy2 <= cy1 or (cx2 - cx1) * (cy2 - cy1) >= 0.85 * h * w:
+                continue
+            for src in (gray_rgb, col_rgb):
+                crop_lab = segmenter.labels(src.crop((cx1, cy1, cx2, cy2)))
+                if crop_lab.shape != (cy2 - cy1, cx2 - cx1):
+                    break
+                aug_hair[cy1:cy2, cx1:cx2] |= crop_lab == SEG_HAIR
+                aug_skin[cy1:cy2, cx1:cx2] |= np.isin(crop_lab, SEG_SKIN_FACE)
+                if not cls._is_sparse_head(aug_hair, box):
+                    break
+        return aug_hair, aug_skin, True
+
     def _prepare_page(self, page: Image.Image, do_clothes: bool) -> _PreparedPage:
         heads_model, segmenter, ccip = self._models()
         rgb = page.convert("RGB")
@@ -790,16 +857,8 @@ class HairFixer:
         gray_rgb = page.convert("L").convert("RGB")
         features, tones, hair_tones = [], [], []
         for box in boxes:
-            region = hair_region(hair, box)
-            tone = hair_tone(hair, g, box) if region.sum() >= MIN_HAIR else None
-            x1, y1, x2, y2 = (int(v) for v in box[:4])
-            in_skin = skin[y1:y2, x1:x2]
-            in_hair = hair[y1:y2, x1:x2]
-            if tone is not None and in_skin.sum() >= 0.1 * in_skin.size and in_hair.mean() < SKIN_TONE_MIN_HAIR:
-                if abs(float(np.median(g[y1:y2, x1:x2][in_skin])) - tone) < SKIN_TONE_GAP:
-                    tone = None  # sparse hair drawn in the skin's tone: AnimeSeg can't tell them apart
             features.append(ccip.feature(gray_rgb.crop(ccip_crop(box, page.size))))
-            tones.append(tone)
+            tones.append(self._head_tone(hair, skin, g, box))
             hair_tones.append(hair_tone(hair, g, box))
         return _PreparedPage(boxes, features, tones, hair_tones, np.packbits(hair), packed_labels)
 
@@ -877,14 +936,29 @@ class HairFixer:
                 else:
                     _, segmenter, _ = self._models()
                     packed_labels[index] = zlib.compress(segmenter.labels(page.convert("RGB")).tobytes(), 1)
-            ycc = np.asarray(colored(index).convert("YCbCr"), np.float32)
-            for box, feature, tone, ht in zip(prep.boxes, prep.features, prep.tones, prep.hair_tones, strict=True):
+            col_img = colored(index)
+            tones, p_hair_tones, packed_hair = prep.tones, prep.hair_tones, prep.hair_mask
+            if do_hair and any(self._is_sparse_head(hair, b) for b in prep.boxes):
+                _, segmenter, _ = self._models()
+                orig_hair = hair
+                hair, aug_skin, augmented = self._augment_sparse_hair(page, col_img, prep.boxes, hair, segmenter)
+                if augmented and aug_skin is not None:
+                    packed_hair = np.packbits(hair)
+                    tones = [
+                        self._head_tone(hair, aug_skin, g, b)
+                        if (t is None or self._is_sparse_head(orig_hair, b))
+                        else t
+                        for b, t in zip(prep.boxes, prep.tones, strict=True)
+                    ]
+                    p_hair_tones = [hair_tone(hair, g, b) for b in prep.boxes]
+            ycc = np.asarray(col_img.convert("YCbCr"), np.float32)
+            for box, feature, tone, ht in zip(prep.boxes, prep.features, tones, p_hair_tones, strict=True):
                 region = hair_region(hair, box)
                 heads.append(
                     _Head(index, box, feature, band_chroma(ycc, g, region), tone, samples=hair_samples(ycc, g, region))
                 )
                 hair_tones.append(ht)
-            hair_masks[index] = prep.hair_mask
+            hair_masks[index] = packed_hair
         if len(heads) < 2:
             return {}
 
